@@ -224,6 +224,7 @@ def main() -> None:
             output_names=["va"],
             opset_version=17,
             do_constant_folding=True,
+            external_data=False,
         )
 
     if not args.no_quantize:

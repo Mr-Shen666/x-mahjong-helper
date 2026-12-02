@@ -27,7 +27,7 @@ jobs:
       - name: Download & convert style_reach_high.pth to INT8 ONNX
         run: |
           pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
-          pip install --no-cache-dir onnx onnxruntime
+          pip install --no-cache-dir onnx onnxscript onnxruntime
           python scripts/export_mortal_onnx.py \
             --pth /tmp/style_reach_high.pth \
             --out android/app/src/main/assets/style_reach_high.onnx
