@@ -43,7 +43,7 @@ jobs:
           workspaces: rust -> target
 
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        run: cargo install cargo-ndk --locked
 
       - name: Run Rust core check
         working-directory: rust
