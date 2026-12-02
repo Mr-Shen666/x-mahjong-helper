@@ -117,6 +117,8 @@ fun createConfiguredGameWebView(
         null
     }
 
+    val canvasLayoutScript = context.assets.open("game_canvas_layout.js").bufferedReader().use { it.readText() }
+
     val gameOrigins = GamePlatform.entries.mapTo(mutableSetOf()) { platform ->
         val url = Uri.parse(platform.url)
         "${url.scheme}://${url.encodedAuthority}"
@@ -235,6 +237,7 @@ fun createConfiguredGameWebView(
                 injectFallbackHook(view, url)
                 if (!isGameOrigin(url)) return
 
+                view.evaluateJavascript(canvasLayoutScript, null)
                 view.evaluateJavascript(OBSERVE_GAME_STARTUP, null)
                 val currentNavigation = navigation
                 view.postDelayed({
@@ -370,7 +373,9 @@ private const val READ_GAME_STARTUP = """
         const bounds = canvas?.getBoundingClientRect();
         const visible = !!(canvas && bounds?.width > 0 && bounds?.height > 0 &&
             canvas.width > 0 && canvas.height > 0 && getComputedStyle(canvas).visibility === 'visible');
-        const unityReady = !!window.unityInstance && visible;
+        const unityReady = !!window.unityInstance && visible &&
+            bounds.right > 0 && bounds.bottom > 0 &&
+            bounds.left < window.innerWidth && bounds.top < window.innerHeight;
         const timings = {};
         for (const entry of performance.getEntriesByType('resource')) {
             const path = new URL(entry.name, location.href).pathname;
@@ -404,8 +409,15 @@ private const val READ_GAME_STARTUP = """
         const validVersion = /^[0-9.]{1,20}$/.test(window.__webglProductVersion || '');
         const version = validVersion ? window.__webglProductVersion : '?';
         const surface = !canvas ? 'missing' : visible ? 'visible' : 'not-visible';
+        const surfaceSize = canvas
+            ? ' · 内部=' + canvas.width + '×' + canvas.height +
+                ' · 页面=' + Math.round(bounds.width) + '×' + Math.round(bounds.height) +
+                ' · visibility=' + getComputedStyle(canvas).visibility
+            : '';
+        const layout = window.__akagiCanvasLayout || 'not-installed';
         const summary = [
-            '雀魂 ' + version + ' · Unity=' + !!window.unityInstance + ' · 画布=' + surface,
+            '雀魂 ' + version + ' · Unity=' + !!window.unityInstance + ' · 画布=' + surface + surfaceSize,
+            '视口 ' + window.innerWidth + '×' + window.innerHeight + ' · 画布布局 ' + layout,
             'Service Worker ' + worker,
             'WebGL2=' + webgl + ' · WASM=' + (typeof WebAssembly === 'object'),
             '启动资源 ' + assets

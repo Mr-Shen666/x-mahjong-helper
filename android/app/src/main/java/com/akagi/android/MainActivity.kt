@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.Toast
@@ -167,7 +168,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     ).also { webView ->
                                         gameWebView = webView
-                                        webView.loadUrl(platform.url)
+                                        openGameAfterLayout(webView)
                                     }
                                 },
                                 onRelease = { webView ->
@@ -274,10 +275,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openGameAfterLayout(webView: WebView) {
+        if (webView.width > 0 && webView.height > 0) {
+            webView.loadUrl(platformFlow.value.url)
+            return
+        }
+        webView.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                view: View, left: Int, top: Int, right: Int, bottom: Int,
+                oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
+            ) {
+                if (right <= left || bottom <= top) return
+                view.removeOnLayoutChangeListener(this)
+                if (gameWebView === webView) webView.loadUrl(platformFlow.value.url)
+            }
+        })
+    }
+
     private fun reloadGamePage() {
         val rendererGone = (gamePage.value as? GamePageState.Error)?.rendererGone == true
         gamePage.value = GamePageState.Loading
-        if (!rendererGone) gameWebView?.loadUrl(platformFlow.value.url)
+        val view = gameWebView
+        if (!rendererGone && view != null && view.width > 0 && view.height > 0) {
+            view.loadUrl(platformFlow.value.url)
+        }
     }
 
     private fun resetSession() {
