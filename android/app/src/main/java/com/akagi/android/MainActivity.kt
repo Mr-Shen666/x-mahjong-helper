@@ -1,6 +1,8 @@
 package com.akagi.android
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -206,6 +208,11 @@ class MainActivity : ComponentActivity() {
                                         Text("在 Chrome 打开")
                                     }
                                 }
+                                pageError.diagnostics?.let { report ->
+                                    TextButton(onClick = { copyStartupDiagnostics(report) }) {
+                                        Text("复制诊断")
+                                    }
+                                }
                             }
                         }
                     }
@@ -246,6 +253,12 @@ class MainActivity : ComponentActivity() {
         resetSession()
         gamePage.value = GamePageState.Loading
         analysisEnabledFlow.value = enabled
+    }
+
+    private fun copyStartupDiagnostics(report: String) {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("Akagi 启动诊断", report))
+        Toast.makeText(this, "诊断已复制", Toast.LENGTH_SHORT).show()
     }
 
     private fun openGameInBrowser() {

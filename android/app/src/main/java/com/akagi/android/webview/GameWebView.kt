@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -96,7 +97,11 @@ class AkagiJsBridge(
 sealed interface GamePageState {
     data object Loading : GamePageState
     data object Loaded : GamePageState
-    data class Error(val message: String, val rendererGone: Boolean = false) : GamePageState
+    data class Error(
+        val message: String,
+        val rendererGone: Boolean = false,
+        val diagnostics: String? = null
+    ) : GamePageState
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -155,23 +160,38 @@ fun createConfiguredGameWebView(
 
         val webViewVersion = WebView.getCurrentWebViewPackage()?.versionName
         var unityFailure: String? = null
+        val consoleSignals = linkedSetOf<String>()
+        val failedAssets = linkedSetOf<String>()
 
         fun isGameOrigin(url: String): Boolean {
             val uri = Uri.parse(url)
             return "${uri.scheme}://${uri.encodedAuthority}" in gameOrigins
         }
 
-        fun showStartupError(message: String) {
-            val detail = webViewVersion?.let { "$message（WebView $it）" } ?: message
-            onPageStateChanged(GamePageState.Error(detail))
+        fun showStartupError(message: String, pageStatus: String? = null, rendererGone: Boolean = false) {
+            val report = buildString {
+                appendLine("Akagi 雀魂启动诊断")
+                appendLine("设备 ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}")
+                appendLine("WebView ${webViewVersion ?: "unknown"} · 硬件加速 $isHardwareAccelerated")
+                appendLine("服务器 ${url?.let { Uri.parse(it).host } ?: "unknown"} · 牌局分析 $analysisEnabled")
+                appendLine(message)
+                pageStatus?.let { appendLine(it) }
+                if (consoleSignals.isNotEmpty()) appendLine("控制台 ${consoleSignals.joinToString()}")
+                if (failedAssets.isNotEmpty()) appendLine("资源失败 ${failedAssets.joinToString()}")
+            }.trimEnd()
+            onPageStateChanged(GamePageState.Error(message, rendererGone, report))
         }
 
         webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-                if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR &&
-                    url?.let(::isGameOrigin) == true
-                ) {
-                    classifyUnityStartupError(consoleMessage.message())?.let { unityFailure = it }
+                if (url?.let(::isGameOrigin) == true) {
+                    val message = consoleMessage.message()
+                    if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        classifyUnityStartupError(message)?.let { unityFailure = it }
+                    }
+                    if (consoleSignals.size < 12) {
+                        startupConsoleSignal(message)?.let { consoleSignals.add(it) }
+                    }
                 }
                 return super.onConsoleMessage(consoleMessage)
             }
@@ -194,12 +214,14 @@ fun createConfiguredGameWebView(
                 pageFinished = false
                 pageFailed = false
                 unityFailure = null
+                consoleSignals.clear()
+                failedAssets.clear()
                 onPageStateChanged(GamePageState.Loading)
                 view.postDelayed({
                     if (view.isAttachedToWindow && navigation == currentNavigation &&
                         !pageFinished && !pageFailed
                     ) {
-                        onPageStateChanged(GamePageState.Error("雀魂网页加载超时，可以重试。"))
+                        showStartupError("雀魂网页加载超时，可以重试。")
                     }
                 }, PAGE_TIMEOUT_MS)
                 injectFallbackHook(view, url)
@@ -213,26 +235,35 @@ fun createConfiguredGameWebView(
                 injectFallbackHook(view, url)
                 if (!isGameOrigin(url)) return
 
+                view.evaluateJavascript(OBSERVE_GAME_STARTUP, null)
                 val currentNavigation = navigation
                 view.postDelayed({
                     if (!view.isAttachedToWindow || navigation != currentNavigation || pageFailed) {
                         return@postDelayed
                     }
-                    val failure = unityFailure
-                    if (failure != null) {
-                        showStartupError(failure)
-                        return@postDelayed
-                    }
-                    view.evaluateJavascript(CHECK_GAME_SURFACE) { result ->
+                    view.evaluateJavascript(READ_GAME_STARTUP) { result ->
                         if (!view.isAttachedToWindow || navigation != currentNavigation || pageFailed) {
                             return@evaluateJavascript
                         }
-                        when (result) {
-                            "\"webgl-unavailable\"" ->
-                                showStartupError("系统 WebView 无法创建 WebGL 2 上下文")
-                            "\"canvas-missing\"" ->
-                                showStartupError("雀魂网页已打开，但游戏画面尚未初始化")
+                        val snapshot = runCatching {
+                            when (val parsed = org.json.JSONTokener(result).nextValue()) {
+                                is org.json.JSONObject -> parsed
+                                is String -> org.json.JSONObject(parsed)
+                                else -> null
+                            }
+                        }.getOrNull()
+                        val failure = unityFailure
+                        if (snapshot?.optBoolean("unityReady") == true && failure == null) {
+                            return@evaluateJavascript
                         }
+                        val summary = snapshot?.optString("summary")?.take(750)
+                            ?.takeIf { it.isNotBlank() }
+                        val title = failure ?: if (snapshot?.optBoolean("webglUnavailable") == true) {
+                            "系统 WebView 无法创建 WebGL 2 上下文"
+                        } else {
+                            "雀魂网页已打开，但游戏画面尚未初始化"
+                        }
+                        showStartupError(title, summary)
                     }
                 }, PAGE_TIMEOUT_MS)
             }
@@ -244,7 +275,9 @@ fun createConfiguredGameWebView(
             ) {
                 if (request.isForMainFrame) {
                     pageFailed = true
-                    onPageStateChanged(GamePageState.Error("无法打开雀魂网页（WebView ${error.errorCode}）。"))
+                    showStartupError("无法打开雀魂网页（WebView ${error.errorCode}）。")
+                } else {
+                    recordAssetFailure(request.url, "WebView ${error.errorCode}")
                 }
             }
 
@@ -255,14 +288,32 @@ fun createConfiguredGameWebView(
             ) {
                 if (request.isForMainFrame) {
                     pageFailed = true
-                    onPageStateChanged(GamePageState.Error("雀魂网页返回 HTTP ${response.statusCode}。"))
+                    showStartupError("雀魂网页返回 HTTP ${response.statusCode}。")
+                } else {
+                    recordAssetFailure(request.url, "HTTP ${response.statusCode}")
                 }
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 pageFailed = true
-                onPageStateChanged(GamePageState.Error("网页渲染已停止，可以重试。", rendererGone = true))
+                showStartupError("网页渲染已停止，可以重试。", rendererGone = true)
                 return true
+            }
+
+            private fun recordAssetFailure(uri: Uri, reason: String) {
+                if (failedAssets.size >= 12) return
+                val path = uri.path.orEmpty()
+                val assetType = when {
+                    path.endsWith("/sw.js") -> "service-worker"
+                    ".wasm" in path -> "wasm"
+                    ".framework.js" in path -> "framework"
+                    ".data" in path -> "data"
+                    path.endsWith(".js") -> "script"
+                    path.endsWith(".json") -> "json"
+                    path.endsWith(".majset") -> "bundle"
+                    else -> return
+                }
+                failedAssets.add("$assetType $reason")
             }
 
             private fun injectFallbackHook(view: WebView, url: String) {
@@ -277,28 +328,105 @@ fun createConfiguredGameWebView(
 }
 
 private const val PAGE_TIMEOUT_MS = 30_000L
-private const val CHECK_GAME_SURFACE = """
+private const val OBSERVE_GAME_STARTUP = """
     (() => {
-        const canvas = document.getElementById('unity-canvas') || document.querySelector('canvas');
-        if (canvas) {
-            const bounds = canvas.getBoundingClientRect();
-            if (bounds.width > 0 && bounds.height > 0 && canvas.width > 0 && canvas.height > 0 &&
-                getComputedStyle(canvas).visibility === 'visible') return 'canvas-present';
-        }
+        const status = { worker: 'checking' };
+        window.__akagiStartupStatus = status;
 
-        // Probe a detached canvas so the game's canvas and context stay untouched.
+        const workers = navigator.serviceWorker;
+        if (!workers) {
+            status.worker = 'unsupported';
+            return;
+        }
         try {
-            const test = document.createElement('canvas');
-            const gl = test.getContext('webgl2');
-            if (!gl) return 'webgl-unavailable';
-            const loss = gl.getExtension('WEBGL_lose_context');
-            if (loss) loss.loseContext();
-            return 'canvas-missing';
+            workers.getRegistration().then(registration => {
+                status.worker = 'none';
+                if (!registration) return;
+                status.worker = 'registered';
+                const read = () => {
+                    status.worker = registration.active?.state ||
+                        registration.waiting?.state || registration.installing?.state || 'registered';
+                };
+                const watch = () => {
+                    registration.installing?.addEventListener('statechange', read);
+                    registration.waiting?.addEventListener('statechange', read);
+                    registration.active?.addEventListener('statechange', read);
+                    read();
+                };
+                watch();
+                registration.addEventListener('updatefound', watch);
+            }).catch(() => { status.worker = 'registration-error'; });
+            workers.ready.then(() => { status.workerReady = true; });
         } catch (_) {
-            return 'webgl-unavailable';
+            status.worker = 'registration-error';
         }
     })()
 """
+
+private const val READ_GAME_STARTUP = """
+    (() => {
+        const observed = window.__akagiStartupStatus || {};
+        const canvas = document.getElementById('unity-canvas') || document.querySelector('canvas');
+        const bounds = canvas?.getBoundingClientRect();
+        const visible = !!(canvas && bounds?.width > 0 && bounds?.height > 0 &&
+            canvas.width > 0 && canvas.height > 0 && getComputedStyle(canvas).visibility === 'visible');
+        const unityReady = !!window.unityInstance && visible;
+        const timings = {};
+        for (const entry of performance.getEntriesByType('resource')) {
+            const path = new URL(entry.name, location.href).pathname;
+            const type = path.endsWith('.loader.js') ? 'loader' :
+                path.endsWith('/webgl-boot.js') ? 'boot' :
+                path.includes('.framework.js') ? 'framework' :
+                path.includes('.wasm') ? 'wasm' :
+                path.includes('.data') ? 'data' : '';
+            if (type) {
+                const status = entry.responseStatus || '?';
+                timings[type] = status + '/' + Math.round(entry.duration) + 'ms';
+            }
+        }
+        let webgl = 'not-tested';
+        if (!unityReady) {
+            try {
+                const gl = document.createElement('canvas').getContext('webgl2');
+                webgl = gl ? 'ok' : 'unavailable';
+                gl?.getExtension('WEBGL_lose_context')?.loseContext();
+            } catch (_) {
+                webgl = 'unavailable';
+            }
+        }
+        const worker = [
+            observed.worker || 'unknown',
+            'ready=' + !!observed.workerReady,
+            'controller=' + !!navigator.serviceWorker?.controller
+        ].join(' ');
+        const assets = ['boot', 'loader', 'framework', 'wasm', 'data']
+            .map(type => type + '=' + (timings[type] || '未观察到')).join(' ');
+        const validVersion = /^[0-9.]{1,20}$/.test(window.__webglProductVersion || '');
+        const version = validVersion ? window.__webglProductVersion : '?';
+        const surface = !canvas ? 'missing' : visible ? 'visible' : 'not-visible';
+        const summary = [
+            '雀魂 ' + version + ' · Unity=' + !!window.unityInstance + ' · 画布=' + surface,
+            'Service Worker ' + worker,
+            'WebGL2=' + webgl + ' · WASM=' + (typeof WebAssembly === 'object'),
+            '启动资源 ' + assets
+        ].join('\n');
+        return { unityReady, webglUnavailable: webgl === 'unavailable', summary };
+    })()
+"""
+
+private fun startupConsoleSignal(message: String): String? {
+    val detail = message.lowercase()
+    return when {
+        "service worker ready" in detail -> "service-worker-ready"
+        "service worker register failed" in detail -> "service-worker-registration-failed"
+        "unity load failed" in detail -> "unity-load-failed"
+        "unexpected token" in detail -> "unexpected-token"
+        "uncaught referenceerror" in detail -> "reference-error"
+        "uncaught typeerror" in detail -> "type-error"
+        "cross-origin" in detail || "cors policy" in detail -> "cross-origin-error"
+        else -> Regex("net::(err_[a-z0-9_]+)").find(detail)?.groupValues?.get(1)
+    }
+}
 
 private fun classifyUnityStartupError(message: String): String? {
     val detail = message.lowercase()
