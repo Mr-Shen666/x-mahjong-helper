@@ -5,71 +5,105 @@
     const deadline = Date.now() + 60000;
     const timer = window.setInterval(repair, 250);
     let resizeRequested = false;
+    let inlineAttempts = 0;
 
     function repair() {
         if (Date.now() >= deadline) {
             window.clearInterval(timer);
-            window.__akagiCanvasLayout = 'timed-out';
+            if (window.__akagiCanvasLayout !== 'inline-still-hidden') {
+                window.__akagiCanvasLayout = 'timed-out';
+            }
             return;
         }
         if (!window.unityInstance || document.hidden) return;
 
-        const container = document.getElementById('unity-container');
-        const canvas = document.getElementById('unity-canvas');
+        const moduleCanvas = window.unityInstance.Module?.canvas;
+        const canvas = moduleCanvas?.tagName === 'CANVAS' && moduleCanvas.isConnected
+            ? moduleCanvas : document.getElementById('unity-canvas');
+        const container = canvas?.closest('#unity-container') || canvas?.parentElement;
         const width = window.innerWidth;
         const height = window.innerHeight;
-        if (!container || !canvas || !container.contains(canvas) ||
-                width <= 0 || height <= 0 || width < height) return;
+        if (!container || !canvas || width <= 0 || height <= 0 || width < height) return;
 
         if (isVisible(container, canvas, width, height)) {
-            window.clearInterval(timer);
-            window.__akagiCanvasLayout = resizeRequested ? 'site-resize' : 'site-layout';
+            finish(inlineAttempts ? 'inline-layout' : resizeRequested ? 'site-resize' : 'site-layout');
             return;
         }
 
         if (!resizeRequested) {
-            // Let the game's own orientation handler restore its layout before applying a fallback.
+            // Give the game's own resize handler a chance to restore its layout.
             resizeRequested = true;
             window.__akagiCanvasLayout = 'resize-requested';
             window.dispatchEvent(new Event('resize'));
             return;
         }
 
-        window.clearInterval(timer);
-        const sheet = document.createElement('style');
-        sheet.textContent = `
-            #unity-container {
-                position: fixed !important;
-                inset: 0 !important;
-                width: 100vw !important;
-                height: 100vh !important;
-                margin: 0 !important;
-                display: flex !important;
-                justify-content: center !important;
-                align-items: center !important;
-                transform: none !important;
-                visibility: visible !important;
-                opacity: 1 !important;
+        inlineAttempts++;
+        applyLandscapeLayout(container, canvas, width, height);
+        if (isVisible(container, canvas, width, height)) {
+            finish('inline-layout');
+        } else {
+            window.__akagiCanvasLayout = 'inline-still-hidden';
+            if (inlineAttempts >= 3) window.clearInterval(timer);
+        }
+
+        function finish(status) {
+            window.clearInterval(timer);
+            window.__akagiCanvasLayout = status;
+            if (inlineAttempts > 0) {
+                window.addEventListener('resize', () => {
+                    clearTimeout(window.__akagiCanvasResizeTimer);
+                    window.__akagiCanvasResizeTimer = setTimeout(() => {
+                        if (canvas.isConnected && window.innerWidth > 0 && window.innerHeight > 0) {
+                            applyLandscapeLayout(container, canvas, window.innerWidth, window.innerHeight);
+                        }
+                    }, 200);
+                });
             }
-            #unity-container #unity-canvas {
-                position: static !important;
-                display: block !important;
-                width: min(100vw, 177.7778vh) !important;
-                height: min(100vh, 56.25vw) !important;
-                transform: none !important;
-                visibility: visible !important;
-                opacity: 1 !important;
+        }
+    }
+
+    function applyLandscapeLayout(container, canvas, viewportWidth, viewportHeight) {
+        // A hidden ancestor gives every descendant an empty layout box, even with a fixed size.
+        for (let parent = container.parentElement; parent; parent = parent.parentElement) {
+            const style = getComputedStyle(parent);
+            if (style.display === 'none') parent.style.setProperty('display', 'block', 'important');
+            if (style.contentVisibility === 'hidden') {
+                parent.style.setProperty('content-visibility', 'visible', 'important');
             }
-        `;
-        document.head.appendChild(sheet);
+        }
+
+        const canvasWidth = Math.max(1, Math.floor(Math.min(viewportWidth, viewportHeight * 16 / 9)));
+        const canvasHeight = Math.max(1, Math.floor(Math.min(viewportHeight, canvasWidth * 9 / 16)));
+        setStyles(container, {
+            display: 'block', position: 'fixed', inset: '0 auto auto 0',
+            width: viewportWidth + 'px', height: viewportHeight + 'px',
+            'min-width': '0', 'min-height': '0', 'max-width': 'none', 'max-height': 'none',
+            margin: '0', padding: '0', 'box-sizing': 'border-box',
+            transform: 'none', contain: 'none', 'content-visibility': 'visible',
+            visibility: 'visible', opacity: '1'
+        });
+        setStyles(canvas, {
+            display: 'block', position: 'absolute',
+            inset: Math.floor((viewportHeight - canvasHeight) / 2) + 'px auto auto ' +
+                Math.floor((viewportWidth - canvasWidth) / 2) + 'px',
+            width: canvasWidth + 'px', height: canvasHeight + 'px',
+            'min-width': '0', 'min-height': '0', 'max-width': 'none', 'max-height': 'none',
+            margin: '0', padding: '0', 'box-sizing': 'border-box',
+            transform: 'none', contain: 'none', 'content-visibility': 'visible',
+            visibility: 'visible', opacity: '1'
+        });
 
         if (canvas.width === 0 || canvas.height === 0) {
-            // Match the game's default mobile backing-buffer size.
             canvas.width = 1920;
             canvas.height = 1080;
         }
-        window.__akagiCanvasLayout = isVisible(container, canvas, width, height)
-            ? 'fullscreen-fallback' : 'fallback-still-hidden';
+    }
+
+    function setStyles(element, properties) {
+        for (const [name, value] of Object.entries(properties)) {
+            element.style.setProperty(name, value, 'important');
+        }
     }
 
     function isVisible(container, canvas, width, height) {

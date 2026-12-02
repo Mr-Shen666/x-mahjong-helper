@@ -369,7 +369,9 @@ private const val OBSERVE_GAME_STARTUP = """
 private const val READ_GAME_STARTUP = """
     (() => {
         const observed = window.__akagiStartupStatus || {};
-        const canvas = document.getElementById('unity-canvas') || document.querySelector('canvas');
+        const moduleCanvas = window.unityInstance?.Module?.canvas;
+        const canvas = moduleCanvas?.tagName === 'CANVAS' && moduleCanvas.isConnected
+            ? moduleCanvas : document.getElementById('unity-canvas') || document.querySelector('canvas');
         const bounds = canvas?.getBoundingClientRect();
         const visible = !!(canvas && bounds?.width > 0 && bounds?.height > 0 &&
             canvas.width > 0 && canvas.height > 0 && getComputedStyle(canvas).visibility === 'visible');
@@ -415,9 +417,17 @@ private const val READ_GAME_STARTUP = """
                 ' · visibility=' + getComputedStyle(canvas).visibility
             : '';
         const layout = window.__akagiCanvasLayout || 'not-installed';
+        const elementLayouts = [];
+        for (let element = canvas; element && elementLayouts.length < 6; element = element.parentElement) {
+            const style = getComputedStyle(element);
+            const rect = element.getBoundingClientRect();
+            elementLayouts.push(element.tagName + ':' + style.display + '/' + style.contentVisibility +
+                '/' + Math.round(rect.width) + '×' + Math.round(rect.height));
+        }
         const summary = [
             '雀魂 ' + version + ' · Unity=' + !!window.unityInstance + ' · 画布=' + surface + surfaceSize,
             '视口 ' + window.innerWidth + '×' + window.innerHeight + ' · 画布布局 ' + layout,
+            '元素布局 ' + (elementLayouts.join(' → ') || '无'),
             'Service Worker ' + worker,
             'WebGL2=' + webgl + ' · WASM=' + (typeof WebAssembly === 'object'),
             '启动资源 ' + assets
