@@ -6,8 +6,11 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Base64
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -89,11 +92,17 @@ class AkagiJsBridge(
     }
 }
 
+sealed interface GamePageState {
+    data object Loading : GamePageState
+    data object Loaded : GamePageState
+    data class Error(val message: String, val rendererGone: Boolean = false) : GamePageState
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 fun createConfiguredGameWebView(
     context: Context,
     jsBridge: AkagiJsBridge,
-    onLoadingChanged: (Boolean) -> Unit
+    onPageStateChanged: (GamePageState) -> Unit
 ): WebView {
     val hookScript = context.assets.open("ws_hook.js").bufferedReader().use { it.readText() }
 
@@ -114,14 +123,10 @@ fun createConfiguredGameWebView(
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             useWideViewPort = true
-            loadWithOverviewMode = true
             builtInZoomControls = false
             displayZoomControls = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
-            // Desktop-compatible Chrome UA helps Mahjong Soul & Tenhou HTML5 load full UI
-            userAgentString =
-                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
         }
 
         val webView = this
@@ -144,6 +149,10 @@ fun createConfiguredGameWebView(
 
         webChromeClient = WebChromeClient()
         webViewClient = object : WebViewClient() {
+            private var navigation = 0
+            private var pageFinished = false
+            private var pageFailed = false
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -151,27 +160,93 @@ fun createConfiguredGameWebView(
                 return request?.isForMainFrame == true && request.url.scheme != "https"
             }
 
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                onLoadingChanged(true)
-                if (supportsBridge && !supportsDocumentStart) {
-                    val uri = url?.let(Uri::parse)
-                    if (uri != null && "${uri.scheme}://${uri.encodedAuthority}" in gameOrigins) {
-                        view?.evaluateJavascript(hookScript, null)
+                val currentNavigation = ++navigation
+                pageFinished = false
+                pageFailed = false
+                onPageStateChanged(GamePageState.Loading)
+                view.postDelayed({
+                    if (view.isAttachedToWindow && navigation == currentNavigation &&
+                        !pageFinished && !pageFailed
+                    ) {
+                        onPageStateChanged(GamePageState.Error("雀魂网页加载超时，可以重试。"))
                     }
+                }, PAGE_TIMEOUT_MS)
+                injectFallbackHook(view, url)
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                super.onPageFinished(view, url)
+                if (pageFinished || pageFailed || view.url != url) return
+                pageFinished = true
+                onPageStateChanged(GamePageState.Loaded)
+                injectFallbackHook(view, url)
+                if (!isGameOrigin(url)) return
+
+                val currentNavigation = navigation
+                view.postDelayed({
+                    if (!view.isAttachedToWindow || navigation != currentNavigation || pageFailed) {
+                        return@postDelayed
+                    }
+                    view.evaluateJavascript(HAS_VISIBLE_CANVAS) { result ->
+                        if (result == "false" && view.isAttachedToWindow &&
+                            navigation == currentNavigation && !pageFailed
+                        ) {
+                            onPageStateChanged(GamePageState.Error("雀魂网页已打开，但游戏画面尚未初始化。"))
+                        }
+                    }
+                }, PAGE_TIMEOUT_MS)
+            }
+
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError
+            ) {
+                if (request.isForMainFrame) {
+                    pageFailed = true
+                    onPageStateChanged(GamePageState.Error("无法打开雀魂网页（WebView ${error.errorCode}）。"))
                 }
             }
 
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-                onLoadingChanged(false)
-                if (supportsBridge && !supportsDocumentStart) {
-                    val uri = url?.let(Uri::parse)
-                    if (uri != null && "${uri.scheme}://${uri.encodedAuthority}" in gameOrigins) {
-                        view?.evaluateJavascript(hookScript, null)
-                    }
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                response: WebResourceResponse
+            ) {
+                if (request.isForMainFrame) {
+                    pageFailed = true
+                    onPageStateChanged(GamePageState.Error("雀魂网页返回 HTTP ${response.statusCode}。"))
                 }
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                pageFailed = true
+                onPageStateChanged(GamePageState.Error("网页渲染已停止，可以重试。", rendererGone = true))
+                return true
+            }
+
+            private fun injectFallbackHook(view: WebView, url: String) {
+                if (supportsBridge && !supportsDocumentStart && isGameOrigin(url)) {
+                    view.evaluateJavascript(hookScript, null)
+                }
+            }
+
+            private fun isGameOrigin(url: String): Boolean {
+                val uri = Uri.parse(url)
+                return "${uri.scheme}://${uri.encodedAuthority}" in gameOrigins
             }
         }
     }
 }
+
+private const val PAGE_TIMEOUT_MS = 30_000L
+private const val HAS_VISIBLE_CANVAS = """
+    (() => Array.from(document.querySelectorAll('canvas')).some(canvas => {
+        const bounds = canvas.getBoundingClientRect();
+        return bounds.width > 0 && bounds.height > 0 &&
+               canvas.width > 0 && canvas.height > 0 &&
+               getComputedStyle(canvas).visibility === 'visible';
+    }))()
+"""

@@ -8,7 +8,7 @@
 
 - **免 Root / 免证书 / 开箱即用**：内置全屏横屏 WebView 浏览器，自动注入 `ws_hook.js` 拦截 WebSocket 帧数据，无需安装 CA 证书、无需配置 VPN。
 - **复用 Akagi V3 原版 Rust 核心**：
-  - 完整复用上游 **雀魂 (Majsoul Protobuf `liqi.proto`)** 与 **天凤 (Tenhou JSON)** 协议桥接。
+  - 完整复用上游 **雀魂 (Majsoul Protobuf `liqi.proto`)** 协议桥接。
   - 完整复用上游 `riichienv-core` 牌局状态追踪器与牌效/放铳风险分析引擎。
   - **4 麻默认使用 Mortal v4 `style_reach_high` 模型**（来自 [`jjeyxb/mia-mortal-style`](https://huggingface.co/jjeyxb/mia-mortal-style)，爱立直风格微调权重）：
     - Rust 端内置提取自 `Equim-chan/Mortal` (`libriichi`) 的纯 Rust Mortal v4 特征编码器（`mortal_obs`，精确输出 `1012×34` 特征与 46 维合法动作掩码）。
@@ -17,7 +17,7 @@
 - **可拖拽 / 可折叠实时 HUD**：
   - AI Top-3 推荐动作（切牌 / 立直 / 碰 / 吃 / 杠 / 和牌 / 拔北）与置信度进度条。
   - 实时显示向听数、听牌/振听提示、和牌率、待牌与剩余枚数、攻守切牌参考、宝牌指示牌、各家立直与听牌率。
-  - 支持在 **雀魂国服 / 雀魂日服 / 雀魂国际服 / 天凤** 之间一键切换，并可调节 HUD 透明度。
+  - 支持在 **雀魂国服 / 雀魂日服 / 雀魂国际服** 之间一键切换，并可调节 HUD 透明度。
 
 ## 目录结构
 

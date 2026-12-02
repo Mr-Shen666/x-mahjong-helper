@@ -1,8 +1,6 @@
 pub mod majsoul;
-pub mod tenhou;
 
 pub use majsoul::MajsoulBridge;
-pub use tenhou::TenhouBridge;
 
 use crate::schema::{MjaiEvent, ParsedFrame};
 pub use crate::schema::WITHHELD;

@@ -2,8 +2,7 @@ use crate::analysis::{
     result::{AnalysisResult, HandState},
     snapshot_adapter::to_player_info,
 };
-use crate::bridge::{Bridge, Direction, MajsoulBridge, TenhouBridge};
-use crate::config::Platform;
+use crate::bridge::{Bridge, Direction, MajsoulBridge};
 use crate::game_state::{convert, snapshot::GameStateSnapshot, tracker::GameTracker};
 use crate::mortal_adapter::MortalAdapter;
 use crate::schema::MjaiEvent;
@@ -84,8 +83,7 @@ pub struct HudPayload {
 }
 
 pub struct AkagiSession {
-    platform: Platform,
-    bridge: Box<dyn Bridge>,
+    bridge: MajsoulBridge,
     tracker: GameTracker,
     bot: Option<Engine>,
     mortal: Option<MortalAdapter>,
@@ -101,11 +99,9 @@ pub struct AkagiSession {
 }
 
 impl AkagiSession {
-    pub fn new(platform: Platform) -> Self {
-        let bridge = Self::make_bridge(platform);
+    pub fn new() -> Self {
         Self {
-            platform,
-            bridge,
+            bridge: MajsoulBridge::new(None, None),
             tracker: GameTracker::new(),
             bot: None,
             mortal: None,
@@ -117,7 +113,7 @@ impl AkagiSession {
             last_forced: false,
             frames_seen: 0,
             events_seen: 0,
-            status: format!("等待{}对局开始…", platform_label(platform)),
+            status: "等待雀魂对局开始…".to_string(),
         }
     }
 
@@ -146,22 +142,8 @@ impl AkagiSession {
         self.hud_json()
     }
 
-    fn make_bridge(platform: Platform) -> Box<dyn Bridge> {
-        match platform {
-            Platform::Majsoul => Box::new(MajsoulBridge::new(None, None)),
-            Platform::Tenhou => Box::new(TenhouBridge::new(None, None)),
-        }
-    }
-
-    pub fn switch_platform(&mut self, platform: Platform) {
-        if self.platform != platform {
-            self.platform = platform;
-            self.reset();
-        }
-    }
-
     pub fn reset(&mut self) {
-        self.bridge = Self::make_bridge(self.platform);
+        self.bridge = MajsoulBridge::new(None, None);
         self.tracker = GameTracker::new();
         self.bot = None;
         self.mortal = None;
@@ -171,7 +153,7 @@ impl AkagiSession {
         self.last_forced = false;
         self.frames_seen = 0;
         self.events_seen = 0;
-        self.status = format!("等待{}对局开始…", platform_label(self.platform));
+        self.status = "等待雀魂对局开始…".to_string();
     }
 
     /// Feed a raw WebSocket frame captured from the Android WebView.
@@ -437,7 +419,7 @@ impl AkagiSession {
         };
 
         HudPayload {
-            platform: self.platform.subdir().to_string(),
+            platform: "majsoul".to_string(),
             in_game,
             status: self.status.clone(),
             frames_seen: self.frames_seen,
@@ -469,13 +451,6 @@ impl AkagiSession {
 
     pub fn hud_json(&self) -> String {
         serde_json::to_string(&self.hud_payload()).unwrap_or_else(|_| "{}".to_string())
-    }
-}
-
-fn platform_label(p: Platform) -> &'static str {
-    match p {
-        Platform::Majsoul => "雀魂",
-        Platform::Tenhou => "天凤",
     }
 }
 

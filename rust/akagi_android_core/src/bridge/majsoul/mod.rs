@@ -15,7 +15,6 @@ pub mod tile;
 use super::{Bridge, Direction, ParseResult};
 use crate::{
     autoplay::budget::{BudgetSource, SharedTimeBudget, TimeBudget},
-    config::Platform,
     logger::{FlowLogger, Session},
     schema::{mjai::Actor, GameMeta, MatchInfo, MjaiEvent},
 };
@@ -263,7 +262,7 @@ impl MajsoulBridge {
         let ts = Local::now().format("%Y%m%d-%H%M%S%.3f").to_string();
         let file_name = format!("majsoul_{ts}.mjai.jsonl");
         let label = format!("majsoul mjai {ts}");
-        match session.flow_logger(Platform::Majsoul.subdir(), &file_name, label) {
+        match session.flow_logger("majsoul", &file_name, label) {
             Ok(log) => {
                 info!(
                     target: "akagi::bridge::majsoul",

@@ -5,13 +5,11 @@ import kotlinx.serialization.Serializable
 
 enum class GamePlatform(
     val displayName: String,
-    val bridgeId: String,
     val url: String
 ) {
-    MAJSOUL_CN("雀魂国服", "majsoul", "https://game.maj-soul.com/1/"),
-    MAJSOUL_JP("雀魂日服", "majsoul", "https://game.mahjongsoul.com/"),
-    MAJSOUL_EN("雀魂国际服", "majsoul", "https://mahjongsoul.game.yo-star.com/"),
-    TENHOU("天凤", "tenhou", "https://tenhou.net/4/")
+    MAJSOUL_CN("雀魂国服", "https://game.maj-soul.com/1/"),
+    MAJSOUL_JP("雀魂日服", "https://game.mahjongsoul.com/"),
+    MAJSOUL_EN("雀魂国际服", "https://mahjongsoul.game.yo-star.com/")
 }
 
 @Serializable

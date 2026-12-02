@@ -44,7 +44,7 @@ fun PlatformSettingsDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("选择对局平台（免 Root 内置浏览器）", fontSize = 13.sp, color = Color(0xFF94A3B8))
+                Text("选择雀魂服务器", fontSize = 13.sp, color = Color(0xFF94A3B8))
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     GamePlatform.entries.chunked(2).forEach { pair ->

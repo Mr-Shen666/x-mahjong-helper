@@ -3,7 +3,7 @@ name = "akagi_android_core"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Android JNI core library for Akagi (Majsoul/Tenhou protocol bridges, live game analysis, and embedded native_bot CNN inference)."
+description = "Android JNI core library for Akagi (Mahjong Soul protocol bridge, live game analysis, and embedded native_bot CNN inference)."
 
 [lib]
 name = "akagi_core"
@@ -19,7 +19,6 @@ riichienv-core = "0.4.8"
 anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-percent-encoding = "2.3"
 prost = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

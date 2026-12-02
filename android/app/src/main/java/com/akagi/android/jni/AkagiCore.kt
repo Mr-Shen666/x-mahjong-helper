@@ -11,9 +11,8 @@ object AkagiCore {
 
     external fun nativeInitLogging()
     external fun nativeGetVersion(): String
-    external fun nativeCreateSession(platform: String): Long
+    external fun nativeCreateSession(): Long
     external fun nativeDestroySession(handle: Long)
-    external fun nativeSwitchPlatform(handle: Long, platform: String)
     external fun nativeReset(handle: Long)
     external fun nativeFeedFrame(handle: Long, direction: Int, data: ByteArray): String
     external fun nativeGetHudJson(handle: Long): String

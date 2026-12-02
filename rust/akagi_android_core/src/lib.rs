@@ -3,7 +3,6 @@
 pub mod analysis;
 pub mod autoplay;
 pub mod bridge;
-pub mod config;
 pub mod event_bus;
 pub mod game_state;
 pub mod logger;
@@ -12,9 +11,8 @@ pub mod schema;
 pub mod session;
 
 use crate::bridge::Direction;
-use crate::config::Platform;
 use crate::session::AkagiSession;
-use jni::objects::{JByteArray, JClass, JFloatArray, JString};
+use jni::objects::{JByteArray, JClass, JFloatArray};
 use jni::sys::{jboolean, jfloatArray, jint, jlong, jstring};
 use jni::JNIEnv;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -53,18 +51,11 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeGetVersion(
 
 #[no_mangle]
 pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeCreateSession(
-    mut env: JNIEnv,
+    _env: JNIEnv,
     _class: JClass,
-    platform: JString,
 ) -> jlong {
     let res = catch_unwind(AssertUnwindSafe(|| {
-        let plat_str: String = env
-            .get_string(&platform)
-            .map(|s| s.into())
-            .unwrap_or_else(|_| "majsoul".to_string());
-        let session = Box::new(Mutex::new(AkagiSession::new(Platform::from_str_id(
-            &plat_str,
-        ))));
+        let session = Box::new(Mutex::new(AkagiSession::new()));
         Box::into_raw(session) as jlong
     }));
     res.unwrap_or(0)
@@ -81,28 +72,6 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeDestroySession
     }
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
         drop(Box::from_raw(handle as *mut SessionBox));
-    }));
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeSwitchPlatform(
-    mut env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-    platform: JString,
-) {
-    if handle == 0 {
-        return;
-    }
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        let plat_str: String = env
-            .get_string(&platform)
-            .map(|s| s.into())
-            .unwrap_or_else(|_| "majsoul".to_string());
-        let ptr = unsafe { &*(handle as *const SessionBox) };
-        if let Ok(mut guard) = ptr.lock() {
-            guard.switch_platform(Platform::from_str_id(&plat_str));
-        }
     }));
 }
 
