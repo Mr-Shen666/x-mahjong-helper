@@ -7,7 +7,6 @@ pub use verify::InputKind;
 pub mod majsoul {
     pub mod calibration {
         use serde_json::Value;
-        use std::time::Instant;
 
         #[derive(Debug, Clone)]
         pub struct LogReportSample;
@@ -16,7 +15,7 @@ pub mod majsoul {
             pub fn from_payload(
                 _payload: &Value,
                 _game_id: Option<u64>,
-                _now: Instant,
+                _now_ms: i64,
             ) -> Option<Self> {
                 None
             }
