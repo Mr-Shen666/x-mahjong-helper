@@ -27,6 +27,8 @@ fun PlatformSettingsDialog(
     coreVersion: String,
     onSelectPlatform: (GamePlatform) -> Unit,
     onHudAlphaChange: (Float) -> Unit,
+    analysisEnabled: Boolean,
+    onAnalysisEnabledChange: (Boolean) -> Unit,
     onResetSession: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -88,6 +90,13 @@ fun PlatformSettingsDialog(
                         onValueChange = onHudAlphaChange,
                         valueRange = 0.45f..0.95f
                     )
+                }
+
+                OutlinedButton(onClick = {
+                    onAnalysisEnabledChange(!analysisEnabled)
+                    onDismiss()
+                }) {
+                    Text(if (analysisEnabled) "仅加载网页" else "恢复牌局分析")
                 }
 
                 Text(

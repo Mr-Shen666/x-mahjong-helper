@@ -1,13 +1,19 @@
 package com.akagi.android
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -16,9 +22,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +67,7 @@ class MainActivity : ComponentActivity() {
     private val hudFlow = MutableStateFlow(HudPayload())
     private val gamePage = MutableStateFlow<GamePageState>(GamePageState.Loading)
     private val readyFlow = MutableStateFlow(false)
+    private val analysisEnabledFlow = MutableStateFlow(true)
     private val platformFlow = MutableStateFlow(GamePlatform.MAJSOUL_CN)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,6 +85,7 @@ class MainActivity : ComponentActivity() {
         val coreVersion = AkagiCore.nativeGetVersion()
 
         jsBridge = AkagiJsBridge { direction, bytes ->
+            if (!analysisEnabledFlow.value) return@AkagiJsBridge
             val handle = sessionHandle
             if (handle == 0L) return@AkagiJsBridge
             val updatedJson = AkagiCore.nativeFeedFrame(handle, direction, bytes)
@@ -129,6 +139,7 @@ class MainActivity : ComponentActivity() {
                 val pageError = pageState as? GamePageState.Error
                 val ready by readyFlow.collectAsState()
                 val platform by platformFlow.collectAsState()
+                val analysisEnabled by analysisEnabledFlow.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
                 var hudAlpha by remember { mutableFloatStateOf(0.82f) }
 
@@ -138,23 +149,31 @@ class MainActivity : ComponentActivity() {
                         .background(Color.Black)
                 ) {
                     if (ready && pageError?.rendererGone != true) {
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { ctx ->
-                                createConfiguredGameWebView(
-                                    context = ctx,
-                                    jsBridge = jsBridge,
-                                    onPageStateChanged = { gamePage.value = it }
-                                ).also { webView ->
-                                    gameWebView = webView
-                                    webView.loadUrl(platform.url)
+                        val useAnalysis = analysisEnabled
+                        key(useAnalysis) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    createConfiguredGameWebView(
+                                        context = ctx,
+                                        jsBridge = jsBridge,
+                                        analysisEnabled = useAnalysis,
+                                        onPageStateChanged = {
+                                            if (analysisEnabledFlow.value == useAnalysis) {
+                                                gamePage.value = it
+                                            }
+                                        }
+                                    ).also { webView ->
+                                        gameWebView = webView
+                                        webView.loadUrl(platform.url)
+                                    }
+                                },
+                                onRelease = { webView ->
+                                    if (gameWebView === webView) gameWebView = null
+                                    webView.destroy()
                                 }
-                            },
-                            onRelease = { webView ->
-                                if (gameWebView === webView) gameWebView = null
-                                webView.destroy()
-                            }
-                        )
+                            )
+                        }
                     }
 
                     if (pageState == GamePageState.Loading) {
@@ -173,18 +192,26 @@ class MainActivity : ComponentActivity() {
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(pageError.message)
-                                Button(
-                                    onClick = ::reloadGamePage,
-                                    modifier = Modifier.padding(top = 8.dp)
+                                Row(
+                                    modifier = Modifier.padding(top = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("重新加载")
+                                    Button(onClick = ::reloadGamePage) { Text("重新加载") }
+                                    if (analysisEnabled) {
+                                        TextButton(onClick = { setAnalysisEnabled(false) }) {
+                                            Text("仅加载网页")
+                                        }
+                                    }
+                                    TextButton(onClick = ::openGameInBrowser) {
+                                        Text("在 Chrome 打开")
+                                    }
                                 }
                             }
                         }
                     }
 
                     AkagiHudOverlay(
-                        hud = hud,
+                        hud = if (analysisEnabled) hud else HudPayload(status = "纯网页模式 · 分析暂停"),
                         platform = platform,
                         hudAlpha = hudAlpha,
                         onOpenSettings = { showSettings = true },
@@ -203,11 +230,33 @@ class MainActivity : ComponentActivity() {
                                 showSettings = false
                             },
                             onHudAlphaChange = { hudAlpha = it },
+                            analysisEnabled = analysisEnabled,
+                            onAnalysisEnabledChange = ::setAnalysisEnabled,
                             onResetSession = ::resetSession,
                             onDismiss = { showSettings = false }
                         )
                     }
                 }
+            }
+        }
+    }
+
+    private fun setAnalysisEnabled(enabled: Boolean) {
+        if (analysisEnabledFlow.value == enabled) return
+        resetSession()
+        gamePage.value = GamePageState.Loading
+        analysisEnabledFlow.value = enabled
+    }
+
+    private fun openGameInBrowser() {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(platformFlow.value.url))
+        try {
+            startActivity(Intent(intent).setPackage("com.android.chrome"))
+        } catch (_: ActivityNotFoundException) {
+            try {
+                startActivity(intent)
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(this, "未找到可打开雀魂网页的浏览器", Toast.LENGTH_SHORT).show()
             }
         }
     }

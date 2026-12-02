@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Base64
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -102,9 +103,14 @@ sealed interface GamePageState {
 fun createConfiguredGameWebView(
     context: Context,
     jsBridge: AkagiJsBridge,
+    analysisEnabled: Boolean,
     onPageStateChanged: (GamePageState) -> Unit
 ): WebView {
-    val hookScript = context.assets.open("ws_hook.js").bufferedReader().use { it.readText() }
+    val hookScript = if (analysisEnabled) {
+        context.assets.open("ws_hook.js").bufferedReader().use { it.readText() }
+    } else {
+        null
+    }
 
     val gameOrigins = GamePlatform.entries.mapTo(mutableSetOf()) { platform ->
         val url = Uri.parse(platform.url)
@@ -135,7 +141,7 @@ fun createConfiguredGameWebView(
             setAcceptThirdPartyCookies(webView, true)
         }
 
-        if (supportsBridge) {
+        if (supportsBridge && hookScript != null) {
             WebViewCompat.addWebMessageListener(this, "AkagiBridge", gameOrigins) {
                     _, message, _, isMainFrame, _ ->
                 if (isMainFrame && message.type == WebMessageCompat.TYPE_STRING) {
@@ -147,7 +153,29 @@ fun createConfiguredGameWebView(
             }
         }
 
-        webChromeClient = WebChromeClient()
+        val webViewVersion = WebView.getCurrentWebViewPackage()?.versionName
+        var unityFailure: String? = null
+
+        fun isGameOrigin(url: String): Boolean {
+            val uri = Uri.parse(url)
+            return "${uri.scheme}://${uri.encodedAuthority}" in gameOrigins
+        }
+
+        fun showStartupError(message: String) {
+            val detail = webViewVersion?.let { "$message（WebView $it）" } ?: message
+            onPageStateChanged(GamePageState.Error(detail))
+        }
+
+        webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR &&
+                    url?.let(::isGameOrigin) == true
+                ) {
+                    classifyUnityStartupError(consoleMessage.message())?.let { unityFailure = it }
+                }
+                return super.onConsoleMessage(consoleMessage)
+            }
+        }
         webViewClient = object : WebViewClient() {
             private var navigation = 0
             private var pageFinished = false
@@ -165,6 +193,7 @@ fun createConfiguredGameWebView(
                 val currentNavigation = ++navigation
                 pageFinished = false
                 pageFailed = false
+                unityFailure = null
                 onPageStateChanged(GamePageState.Loading)
                 view.postDelayed({
                     if (view.isAttachedToWindow && navigation == currentNavigation &&
@@ -189,11 +218,20 @@ fun createConfiguredGameWebView(
                     if (!view.isAttachedToWindow || navigation != currentNavigation || pageFailed) {
                         return@postDelayed
                     }
-                    view.evaluateJavascript(HAS_VISIBLE_CANVAS) { result ->
-                        if (result == "false" && view.isAttachedToWindow &&
-                            navigation == currentNavigation && !pageFailed
-                        ) {
-                            onPageStateChanged(GamePageState.Error("雀魂网页已打开，但游戏画面尚未初始化。"))
+                    val failure = unityFailure
+                    if (failure != null) {
+                        showStartupError(failure)
+                        return@postDelayed
+                    }
+                    view.evaluateJavascript(CHECK_GAME_SURFACE) { result ->
+                        if (!view.isAttachedToWindow || navigation != currentNavigation || pageFailed) {
+                            return@evaluateJavascript
+                        }
+                        when (result) {
+                            "\"webgl-unavailable\"" ->
+                                showStartupError("系统 WebView 无法创建 WebGL 2 上下文")
+                            "\"canvas-missing\"" ->
+                                showStartupError("雀魂网页已打开，但游戏画面尚未初始化")
                         }
                     }
                 }, PAGE_TIMEOUT_MS)
@@ -228,25 +266,52 @@ fun createConfiguredGameWebView(
             }
 
             private fun injectFallbackHook(view: WebView, url: String) {
-                if (supportsBridge && !supportsDocumentStart && isGameOrigin(url)) {
+                if (hookScript != null && supportsBridge && !supportsDocumentStart &&
+                    isGameOrigin(url)
+                ) {
                     view.evaluateJavascript(hookScript, null)
                 }
-            }
-
-            private fun isGameOrigin(url: String): Boolean {
-                val uri = Uri.parse(url)
-                return "${uri.scheme}://${uri.encodedAuthority}" in gameOrigins
             }
         }
     }
 }
 
 private const val PAGE_TIMEOUT_MS = 30_000L
-private const val HAS_VISIBLE_CANVAS = """
-    (() => Array.from(document.querySelectorAll('canvas')).some(canvas => {
-        const bounds = canvas.getBoundingClientRect();
-        return bounds.width > 0 && bounds.height > 0 &&
-               canvas.width > 0 && canvas.height > 0 &&
-               getComputedStyle(canvas).visibility === 'visible';
-    }))()
+private const val CHECK_GAME_SURFACE = """
+    (() => {
+        const canvas = document.getElementById('unity-canvas') || document.querySelector('canvas');
+        if (canvas) {
+            const bounds = canvas.getBoundingClientRect();
+            if (bounds.width > 0 && bounds.height > 0 && canvas.width > 0 && canvas.height > 0 &&
+                getComputedStyle(canvas).visibility === 'visible') return 'canvas-present';
+        }
+
+        // Probe a detached canvas so the game's canvas and context stay untouched.
+        try {
+            const test = document.createElement('canvas');
+            const gl = test.getContext('webgl2');
+            if (!gl) return 'webgl-unavailable';
+            const loss = gl.getExtension('WEBGL_lose_context');
+            if (loss) loss.loseContext();
+            return 'canvas-missing';
+        } catch (_) {
+            return 'webgl-unavailable';
+        }
+    })()
 """
+
+private fun classifyUnityStartupError(message: String): String? {
+    val detail = message.lowercase()
+    val unityFailure = "unity load failed" in detail
+    return when {
+        "does not support webgl" in detail || "failed to create webgl" in detail ||
+            "could not create webgl" in detail ->
+            "雀魂无法在当前 WebView 启动 WebGL"
+        unityFailure && ("wasm" in detail || "webassembly" in detail) ->
+            "雀魂的 WebAssembly 模块未能加载或启动"
+        unityFailure && ("fetch" in detail || "download" in detail || "network" in detail) ->
+            "雀魂的 Unity 游戏资源下载失败"
+        unityFailure -> "雀魂的 Unity 游戏引擎启动失败"
+        else -> null
+    }
+}
