@@ -38,7 +38,9 @@ akagi-android/
 1. 在 GitHub 上新建一个仓库（Public 或 Private 均可）。
 2. 将整个 `akagi-android/` 目录上传/推送到该仓库的 `main` 分支。
 3. 打开仓库顶部的 **Actions** 页面，等待 **Build Akagi Android APK** 工作流自动运行完成（首次编译 Rust 依赖约 6–10 分钟，后续因有缓存会更快）。
-4. 运行完成后，在页面底部的 **Artifacts** 区域点击下载 `akagi-android-apk`，解压即可得到可直接安装到安卓手机的 `app-release.apk`。
+4. 运行完成后，从 **Artifacts** 下载 APK。未配置发布签名时，`akagi-android-debug-apk` 供测试安装。配置后，`main` 或 `master` 的受信任运行会生成 `akagi-android-release-apk`。
+
+要让后续 APK 可以覆盖安装，请在 GitHub Actions Secrets 中设置 `AKAGI_KEYSTORE_B64`（发布密钥库文件的 Base64 编码）、`AKAGI_KEYSTORE_PASSWORD`、`AKAGI_KEY_ALIAS` 和 `AKAGI_KEY_PASSWORD`，并让各版本使用同一签名证书。已安装且签名不同的调试版无法通过发布 APK 原地升级。
 
 ## 本地编译方式（可选）
 
@@ -53,10 +55,10 @@ cd rust
 cargo ndk -t arm64-v8a -t armeabi-v7a -o ../android/app/src/main/jniLibs build --release -p akagi_android_core
 
 cd ../android
-gradle assembleRelease
+gradle assembleDebug
 ```
 
-APK 输出路径：`android/app/build/outputs/apk/release/app-release.apk`。
+调试 APK 输出路径为 `android/app/build/outputs/apk/debug/app-debug.apk`。本地构建签名发布版时，以 `AKAGI_KEYSTORE_PATH` 提供密钥库路径，设置与 CI 相同的密码和别名环境变量，再运行 `gradle assembleRelease`。
 
 ## 许可证
 

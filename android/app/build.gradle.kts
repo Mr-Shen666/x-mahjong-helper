@@ -5,6 +5,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val releaseKeystore = providers.environmentVariable("AKAGI_KEYSTORE_PATH").orNull
+val releaseStorePassword = providers.environmentVariable("AKAGI_KEYSTORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("AKAGI_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("AKAGI_KEY_PASSWORD").orNull
+
 android {
     namespace = "com.akagi.android"
     compileSdk = 35
@@ -21,6 +26,19 @@ android {
         }
     }
 
+    if (!releaseKeystore.isNullOrBlank()) {
+        require(!releaseStorePassword.isNullOrBlank() &&
+            !releaseKeyAlias.isNullOrBlank() && !releaseKeyPassword.isNullOrBlank()) {
+            "Release signing requires AKAGI_KEYSTORE_PASSWORD, AKAGI_KEY_ALIAS and AKAGI_KEY_PASSWORD."
+        }
+        signingConfigs.create("release") {
+            storeFile = file(releaseKeystore)
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -28,8 +46,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign release builds with the debug key by default so CI APKs can be installed directly.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

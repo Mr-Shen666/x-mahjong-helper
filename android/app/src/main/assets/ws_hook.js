@@ -1,9 +1,18 @@
 (function () {
-  if (window.__AKAGI_WS_HOOKED__) return;
+  const bridge = window.AkagiBridge;
+  const NativeWebSocket = window.WebSocket;
+  if (window !== window.top || window.__AKAGI_WS_HOOKED__ ||
+      !bridge || typeof bridge.postMessage !== 'function' || !NativeWebSocket) return;
   window.__AKAGI_WS_HOOKED__ = true;
 
-  const NativeWebSocket = window.WebSocket;
-  if (!NativeWebSocket) return;
+  const maxFrameBytes = 2 * 1024 * 1024;
+  let pendingBlobs = 0;
+
+  function forwardBinary(direction, bytes) {
+    if (bytes.byteLength <= maxFrameBytes) {
+      bridge.postMessage(direction + 'b' + bytesToBase64(bytes));
+    }
+  }
 
   function bytesToBase64(uint8) {
     let binary = '';
@@ -15,26 +24,21 @@
   }
 
   function forwardFrame(direction, payload) {
-    const bridge = window.AkagiBridge;
-    if (!bridge) return;
     try {
       if (typeof payload === 'string') {
-        bridge.onTextFrame(direction, payload);
+        if (payload.length <= maxFrameBytes) bridge.postMessage(direction + 't' + payload);
       } else if (payload instanceof ArrayBuffer) {
-        bridge.onBinaryFrame(direction, bytesToBase64(new Uint8Array(payload)));
+        forwardBinary(direction, new Uint8Array(payload));
       } else if (ArrayBuffer.isView(payload)) {
         const view = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
-        bridge.onBinaryFrame(direction, bytesToBase64(view));
+        forwardBinary(direction, view);
       } else if (typeof Blob !== 'undefined' && payload instanceof Blob) {
-        const reader = new FileReader();
-        reader.onload = function () {
-          if (reader.result instanceof ArrayBuffer) {
-            try {
-              bridge.onBinaryFrame(direction, bytesToBase64(new Uint8Array(reader.result)));
-            } catch (_) {}
-          }
-        };
-        reader.readAsArrayBuffer(payload);
+        if (payload.size > maxFrameBytes || pendingBlobs >= 24) return;
+        pendingBlobs++;
+        payload.arrayBuffer()
+          .then(buffer => forwardBinary(direction, new Uint8Array(buffer)))
+          .catch(() => {})
+          .finally(() => { pendingBlobs--; });
       }
     } catch (_) {
       // Never interfere with the game's WebSocket execution.

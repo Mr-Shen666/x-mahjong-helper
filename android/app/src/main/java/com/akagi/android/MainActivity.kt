@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
         isLenient = true
     }
 
+    // The bridge worker owns the native session and the ONNX runner.
     private var sessionHandle: Long = 0L
     private var gameWebView: WebView? = null
     private var mortalRunner: MortalOnnxRunner? = null
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
 
     private val hudFlow = MutableStateFlow(HudPayload())
     private val loadingFlow = MutableStateFlow(true)
+    private val readyFlow = MutableStateFlow(false)
     private val platformFlow = MutableStateFlow(GamePlatform.MAJSOUL_CN)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,18 +66,7 @@ class MainActivity : ComponentActivity() {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
 
-        sessionHandle = AkagiCore.nativeCreateSession(platformFlow.value.bridgeId)
         val coreVersion = AkagiCore.nativeGetVersion()
-
-        // Load style_reach_high.onnx on a background thread so app launch stays instant
-        Thread({
-            val runner = MortalOnnxRunner(applicationContext)
-            mortalRunner = runner
-            if (sessionHandle != 0L) {
-                AkagiCore.nativeSetMortalEnabled(sessionHandle, runner.isReady)
-                refreshHudSnapshot()
-            }
-        }, "MortalModelLoader").start()
 
         jsBridge = AkagiJsBridge { direction, bytes ->
             val handle = sessionHandle
@@ -110,10 +101,26 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        jsBridge.execute {
+            val runner = MortalOnnxRunner(applicationContext)
+            mortalRunner = runner
+            val handle = AkagiCore.nativeCreateSession(GamePlatform.MAJSOUL_CN.bridgeId)
+            sessionHandle = handle
+            if (handle != 0L) {
+                AkagiCore.nativeSetMortalEnabled(handle, runner.isReady)
+                refreshHudSnapshot()
+            } else {
+                hudFlow.value = HudPayload(status = "无法初始化分析引擎")
+                loadingFlow.value = false
+            }
+            readyFlow.value = true
+        }
+
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val hud by hudFlow.collectAsState()
                 val loading by loadingFlow.collectAsState()
+                val ready by readyFlow.collectAsState()
                 val platform by platformFlow.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
                 var hudAlpha by remember { mutableFloatStateOf(0.82f) }
@@ -123,19 +130,21 @@ class MainActivity : ComponentActivity() {
                         .fillMaxSize()
                         .background(Color.Black)
                 ) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            createConfiguredGameWebView(
-                                context = ctx,
-                                jsBridge = jsBridge,
-                                onLoadingChanged = { isLoading -> loadingFlow.value = isLoading }
-                            ).also { webView ->
-                                gameWebView = webView
-                                webView.loadUrl(platform.url)
+                    if (ready) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                createConfiguredGameWebView(
+                                    context = ctx,
+                                    jsBridge = jsBridge,
+                                    onLoadingChanged = { isLoading -> loadingFlow.value = isLoading }
+                                ).also { webView ->
+                                    gameWebView = webView
+                                    webView.loadUrl(platform.url)
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
 
                     if (loading) {
                         LinearProgressIndicator(
@@ -161,19 +170,28 @@ class MainActivity : ComponentActivity() {
                             hudAlpha = hudAlpha,
                             coreVersion = coreVersion,
                             onSelectPlatform = { next ->
+                                val previous = platformFlow.value
                                 platformFlow.value = next
-                                if (sessionHandle != 0L) {
-                                    AkagiCore.nativeSwitchPlatform(sessionHandle, next.bridgeId)
-                                    refreshHudSnapshot()
+                                jsBridge.execute {
+                                    if (sessionHandle != 0L) {
+                                        if (previous.bridgeId == next.bridgeId) {
+                                            AkagiCore.nativeReset(sessionHandle)
+                                        } else {
+                                            AkagiCore.nativeSwitchPlatform(sessionHandle, next.bridgeId)
+                                        }
+                                        refreshHudSnapshot()
+                                    }
                                 }
                                 gameWebView?.loadUrl(next.url)
                                 showSettings = false
                             },
                             onHudAlphaChange = { hudAlpha = it },
                             onResetSession = {
-                                if (sessionHandle != 0L) {
-                                    AkagiCore.nativeReset(sessionHandle)
-                                    refreshHudSnapshot()
+                                jsBridge.execute {
+                                    if (sessionHandle != 0L) {
+                                        AkagiCore.nativeReset(sessionHandle)
+                                        refreshHudSnapshot()
+                                    }
                                 }
                             },
                             onDismiss = { showSettings = false }
@@ -197,15 +215,19 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        super.onDestroy()
-        jsBridge.shutdown()
-        mortalRunner?.close()
-        mortalRunner = null
+        jsBridge.shutdown {
+            try {
+                mortalRunner?.close()
+            } finally {
+                mortalRunner = null
+                if (sessionHandle != 0L) {
+                    AkagiCore.nativeDestroySession(sessionHandle)
+                    sessionHandle = 0L
+                }
+            }
+        }
         gameWebView?.destroy()
         gameWebView = null
-        if (sessionHandle != 0L) {
-            AkagiCore.nativeDestroySession(sessionHandle)
-            sessionHandle = 0L
-        }
+        super.onDestroy()
     }
 }

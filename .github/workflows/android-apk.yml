@@ -76,13 +76,31 @@ jobs:
         with:
           gradle-version: 8.10.2
 
-      - name: Build Android Release APK
+      - name: Build Android APK
+        id: apk
         working-directory: android
-        run: gradle assembleRelease --no-daemon
+        env:
+          AKAGI_KEYSTORE_B64: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && secrets.AKAGI_KEYSTORE_B64 || '' }}
+          AKAGI_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && secrets.AKAGI_KEYSTORE_PASSWORD || '' }}
+          AKAGI_KEY_ALIAS: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && secrets.AKAGI_KEY_ALIAS || '' }}
+          AKAGI_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && secrets.AKAGI_KEY_PASSWORD || '' }}
+        shell: bash
+        run: |
+          if [[ -z "$AKAGI_KEYSTORE_B64" ]]; then
+            gradle assembleDebug --no-daemon
+            echo "variant=debug" >> "$GITHUB_OUTPUT"
+          else
+            export AKAGI_KEYSTORE_PATH="$(mktemp "$RUNNER_TEMP/akagi-signing.XXXXXX")"
+            trap 'rm -f -- "$AKAGI_KEYSTORE_PATH"' EXIT
+            printf '%s' "$AKAGI_KEYSTORE_B64" | base64 --decode > "$AKAGI_KEYSTORE_PATH"
+            unset AKAGI_KEYSTORE_B64
+            gradle assembleRelease --no-daemon
+            echo "variant=release" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: akagi-android-style-reach-high-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          name: akagi-android-${{ steps.apk.outputs.variant }}-apk
+          path: android/app/build/outputs/apk/${{ steps.apk.outputs.variant }}/*.apk
           if-no-files-found: error
