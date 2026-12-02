@@ -1,0 +1,578 @@
+use crate::analysis::{
+    result::{AnalysisResult, HandState},
+    snapshot_adapter::to_player_info,
+};
+use crate::bridge::{Bridge, Direction, MajsoulBridge, TenhouBridge};
+use crate::config::Platform;
+use crate::game_state::{convert, snapshot::GameStateSnapshot, tracker::GameTracker};
+use crate::mortal_adapter::MortalAdapter;
+use crate::schema::MjaiEvent;
+use native_bot::engine::{BotAction, Engine};
+use serde::Serialize;
+use tracing::{debug, info, warn};
+
+/// Serialized AI action recommendation shown in the Android HUD.
+#[derive(Debug, Clone, Serialize)]
+pub struct BotCandidateUi {
+    /// Action type: "dahai", "reach", "pon", "chi", "daiminkan", "ankan", "kakan", "hora", "kyushu", "kita", "pass"
+    pub action: String,
+    /// Primary tile (mjai string like "5mr", "3p", "E"), if applicable.
+    pub tile: Option<String>,
+    /// Consumed tiles for calls (pon/chi/kan).
+    pub consumed: Vec<String>,
+    /// Softmax probability in 0.0..=100.0 (percent).
+    pub prob_pct: f32,
+    /// Whether this discard is tsumogiri (for dahai).
+    pub tsumogiri: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WaitUi {
+    pub tile: String,
+    pub left: u8,
+    pub agari_rate: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscardOptionUi {
+    pub tile: String,
+    pub shanten: i8,
+    pub waits_total: u32,
+    pub avg_agari_rate: f64,
+    pub mixed_round_point: f64,
+    pub deal_in_risk: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OpponentUi {
+    pub seat: u8,
+    pub score: i32,
+    pub is_riichi: bool,
+    pub tenpai_rate: f64,
+}
+
+/// Complete HUD snapshot returned to Android Kotlin as JSON.
+#[derive(Debug, Clone, Serialize)]
+pub struct HudPayload {
+    pub platform: String,
+    pub in_game: bool,
+    pub status: String,
+    pub frames_seen: u64,
+    pub events_seen: u64,
+    pub num_players: u8,
+    pub our_seat: Option<u8>,
+    pub bakaze: String,
+    pub kyoku: u8,
+    pub honba: u8,
+    pub kyotaku: u32,
+    pub turn_count: u32,
+    pub dora_markers: Vec<String>,
+    pub our_score: Option<i32>,
+    pub shanten: Option<i8>,
+    pub is_furiten: bool,
+    pub avg_agari_rate: Option<f64>,
+    pub waits_total: Option<u32>,
+    pub waits: Vec<WaitUi>,
+    pub best_attack_discard: Option<String>,
+    pub best_defence_discard: Option<String>,
+    pub discard_options: Vec<DiscardOptionUi>,
+    pub bot_ready: bool,
+    pub bot_forced: bool,
+    pub model_name: String,
+    pub bot_candidates: Vec<BotCandidateUi>,
+    pub opponents: Vec<OpponentUi>,
+}
+
+pub struct AkagiSession {
+    platform: Platform,
+    bridge: Box<dyn Bridge>,
+    tracker: GameTracker,
+    bot: Option<Engine>,
+    mortal: Option<MortalAdapter>,
+    mortal_enabled: bool,
+    model_name: String,
+    last_snapshot: Option<GameStateSnapshot>,
+    last_analysis: Option<AnalysisResult>,
+    last_candidates: Vec<BotCandidateUi>,
+    last_forced: bool,
+    frames_seen: u64,
+    events_seen: u64,
+    status: String,
+}
+
+impl AkagiSession {
+    pub fn new(platform: Platform) -> Self {
+        let bridge = Self::make_bridge(platform);
+        Self {
+            platform,
+            bridge,
+            tracker: GameTracker::new(),
+            bot: None,
+            mortal: None,
+            mortal_enabled: true,
+            model_name: "style_reach_high".to_string(),
+            last_snapshot: None,
+            last_analysis: None,
+            last_candidates: Vec::new(),
+            last_forced: false,
+            frames_seen: 0,
+            events_seen: 0,
+            status: format!("等待{}对局开始…", platform_label(platform)),
+        }
+    }
+
+    pub fn set_mortal_enabled(&mut self, enabled: bool) {
+        self.mortal_enabled = enabled;
+        if !enabled {
+            self.mortal = None;
+            self.model_name = "akagi-native".to_string();
+        } else {
+            self.model_name = "style_reach_high".to_string();
+        }
+    }
+
+    pub fn take_mortal_obs(&mut self) -> Option<Vec<f32>> {
+        self.mortal.as_mut().and_then(|m| m.take_pending_obs())
+    }
+
+    pub fn submit_mortal_output(&mut self, va: &[f32]) -> String {
+        if let Some(mortal) = &self.mortal {
+            let (cands, forced) = mortal.decode_va(va);
+            if !cands.is_empty() {
+                self.last_candidates = cands;
+                self.last_forced = forced;
+            }
+        }
+        self.hud_json()
+    }
+
+    fn make_bridge(platform: Platform) -> Box<dyn Bridge> {
+        match platform {
+            Platform::Majsoul => Box::new(MajsoulBridge::new(None, None)),
+            Platform::Tenhou => Box::new(TenhouBridge::new(None, None)),
+        }
+    }
+
+    pub fn switch_platform(&mut self, platform: Platform) {
+        if self.platform != platform {
+            self.platform = platform;
+            self.reset();
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.bridge = Self::make_bridge(self.platform);
+        self.tracker = GameTracker::new();
+        self.bot = None;
+        self.mortal = None;
+        self.last_snapshot = None;
+        self.last_analysis = None;
+        self.last_candidates.clear();
+        self.last_forced = false;
+        self.frames_seen = 0;
+        self.events_seen = 0;
+        self.status = format!("等待{}对局开始…", platform_label(self.platform));
+    }
+
+    /// Feed a raw WebSocket frame captured from the Android WebView.
+    /// Returns `true` if the HUD state changed and the UI should re-render.
+    pub fn feed_frame(&mut self, direction: Direction, data: &[u8]) -> bool {
+        self.frames_seen += 1;
+        let parsed = self.bridge.parse(direction, data);
+        if parsed.events.is_empty() {
+            return false;
+        }
+
+        let mut changed = false;
+        for ev in parsed.events {
+            self.process_mjai_event(ev);
+            changed = true;
+        }
+        changed
+    }
+
+    fn process_mjai_event(&mut self, ev: MjaiEvent) {
+        self.events_seen += 1;
+
+        // Initialise or reset the AI engine on StartGame.
+        // 4p uses Mortal v4 (style_reach_high.onnx) when enabled; 3p uses native_bot 3p.
+        if let MjaiEvent::StartGame {
+            id, num_players, ..
+        } = &ev
+        {
+            if let Some(seat) = *id {
+                let np = if *num_players == 3 { 3 } else { 4 };
+                if np == 4 && self.mortal_enabled {
+                    self.mortal = Some(MortalAdapter::new(seat));
+                    self.bot = None;
+                    self.model_name = "style_reach_high".to_string();
+                    self.status = format!("Mortal style_reach_high 已就绪 (4麻 · 座位{seat})");
+                    info!("Mortal v4 adapter initialized for seat={seat}");
+                } else {
+                    self.mortal = None;
+                    match native_bot::defaults::engine(np, seat) {
+                        Ok(engine) => {
+                            info!("Akagi native_bot initialized: {np}p seat={seat}");
+                            self.bot = Some(engine);
+                            self.model_name = if np == 3 {
+                                "akagi-native3p".to_string()
+                            } else {
+                                "akagi-native4p".to_string()
+                            };
+                            self.status = format!("内置模型已就绪 ({np}麻 · 座位{seat})");
+                        }
+                        Err(e) => {
+                            warn!("Failed to initialize native_bot: {e:#}");
+                            self.bot = None;
+                            self.status = format!("内置模型加载失败: {e}");
+                        }
+                    }
+                }
+            } else {
+                self.bot = None;
+                self.mortal = None;
+                self.status = "观战模式（仅分析牌效）".to_string();
+            }
+            self.last_candidates.clear();
+            self.last_forced = false;
+        }
+
+        if matches!(ev, MjaiEvent::EndGame { .. }) {
+            self.last_candidates.clear();
+            self.last_forced = false;
+            self.status = "对局已结束".to_string();
+        }
+
+        if matches!(ev, MjaiEvent::StartKyoku { .. }) {
+            self.last_candidates.clear();
+            self.last_forced = false;
+        }
+
+        // 1. Update GameTracker
+        if let Err(e) = self.tracker.handle(&ev) {
+            debug!("GameTracker handle error: {e:#}");
+        }
+
+        // 2a. Feed Mortal v4 adapter (4p)
+        if let Some(mortal) = self.mortal.as_mut() {
+            let needs_infer = mortal.feed(&ev);
+            if !needs_infer && is_own_action(&ev, mortal.seat()) {
+                self.last_candidates.clear();
+                self.last_forced = false;
+            }
+        }
+
+        // 2b. Feed native_bot engine (3p or fallback)
+        if let Ok(Some(ri_ev)) = convert::to_riichienv(&ev) {
+            if let Some(engine) = self.bot.as_mut() {
+                engine.feed(ri_ev);
+                match engine.decide() {
+                    Ok(Some(decision)) => {
+                        self.last_forced = decision.forced;
+                        self.last_candidates = decision
+                            .candidates
+                            .into_iter()
+                            .map(|(act, prob)| bot_action_to_ui(act, prob))
+                            .collect();
+                    }
+                    Ok(None) => {
+                        if is_own_action(&ev, engine.seat()) {
+                            self.last_candidates.clear();
+                            self.last_forced = false;
+                        }
+                    }
+                    Err(e) => {
+                        warn!("native_bot decide error: {e:#}");
+                    }
+                }
+            }
+        }
+
+        // 3. Snapshot + Analysis
+        if let Some(snap) = self.tracker.snapshot() {
+            if let Some(seat) = snap.our_seat {
+                if let Ok(info) = to_player_info(&snap, seat) {
+                    let size = info.hand_size();
+                    if matches!(size, 4 | 5 | 7 | 8 | 10 | 11 | 13 | 14) {
+                        self.last_analysis = Some(crate::analysis::analyze(&info));
+                    }
+                }
+            }
+            self.last_snapshot = Some(snap);
+        }
+    }
+
+    pub fn hud_payload(&self) -> HudPayload {
+        let snap = self.last_snapshot.as_ref();
+        let analysis = self.last_analysis.as_ref();
+
+        let (
+            in_game,
+            num_players,
+            our_seat,
+            bakaze,
+            kyoku,
+            honba,
+            kyotaku,
+            turn_count,
+            dora_markers,
+            our_score,
+        ) = match snap {
+            Some(s) => {
+                let score = s
+                    .our_seat
+                    .and_then(|seat| s.players.get(seat as usize))
+                    .map(|p| p.score);
+                (
+                    !s.is_done,
+                    s.num_players,
+                    s.our_seat,
+                    s.bakaze.clone(),
+                    s.kyoku,
+                    s.honba,
+                    s.kyotaku,
+                    s.turn_count,
+                    s.dora_markers.clone(),
+                    score,
+                )
+            }
+            None => (false, 4, None, "E".into(), 1, 0, 0, 0, Vec::new(), None),
+        };
+
+        let mut shanten = None;
+        let mut is_furiten = false;
+        let mut avg_agari_rate = None;
+        let mut waits_total = None;
+        let mut waits = Vec::new();
+        let mut best_attack_discard = None;
+        let mut best_defence_discard = None;
+        let mut discard_options = Vec::new();
+
+        if let Some(a) = analysis {
+            shanten = Some(a.shanten);
+            best_attack_discard = a.best_attack_discard.clone();
+            best_defence_discard = a.best_defence_discard.clone();
+
+            match a.state {
+                HandState::Wait13 => {
+                    if let Some(h13) = &a.hand13 {
+                        is_furiten = h13.is_furiten;
+                        avg_agari_rate = Some(h13.avg_agari_rate);
+                        waits_total = Some(h13.waits_total);
+                        waits = h13
+                            .waits
+                            .iter()
+                            .map(|w| WaitUi {
+                                tile: w.tile.clone(),
+                                left: w.left,
+                                agari_rate: w.agari_rate,
+                            })
+                            .collect();
+                    }
+                }
+                HandState::Discard14 => {
+                    if let Some(h14) = &a.hand14 {
+                        for cand in h14.maintain.iter().take(5) {
+                            let risk = crate::analysis::tile::Tile34::from_mjai(&cand.discard)
+                                .and_then(|t| a.mixed_risk.get(t.0 as usize).copied());
+                            discard_options.push(DiscardOptionUi {
+                                tile: cand.discard.clone(),
+                                shanten: cand.result.shanten,
+                                waits_total: cand.result.waits_total,
+                                avg_agari_rate: cand.result.avg_agari_rate,
+                                mixed_round_point: cand.result.mixed_round_point,
+                                deal_in_risk: risk,
+                            });
+                        }
+                        if let Some(first) = h14.maintain.first() {
+                            is_furiten = first.result.is_furiten;
+                            avg_agari_rate = Some(first.result.avg_agari_rate);
+                            waits_total = Some(first.result.waits_total);
+                            waits = first
+                                .result
+                                .waits
+                                .iter()
+                                .map(|w| WaitUi {
+                                    tile: w.tile.clone(),
+                                    left: w.left,
+                                    agari_rate: w.agari_rate,
+                                })
+                                .collect();
+                        }
+                    }
+                }
+            }
+        }
+
+        let opponents = match (snap, analysis) {
+            (Some(s), Some(a)) => a
+                .opponents
+                .iter()
+                .map(|opp| {
+                    let score = s
+                        .players
+                        .get(opp.seat as usize)
+                        .map(|p| p.score)
+                        .unwrap_or(25000);
+                    OpponentUi {
+                        seat: opp.seat,
+                        score,
+                        is_riichi: opp.is_riichi,
+                        tenpai_rate: opp.tenpai_rate,
+                    }
+                })
+                .collect(),
+            (Some(s), None) => s
+                .players
+                .iter()
+                .filter(|p| Some(p.seat) != s.our_seat)
+                .map(|p| OpponentUi {
+                    seat: p.seat,
+                    score: p.score,
+                    is_riichi: p.riichi_declared,
+                    tenpai_rate: 0.0,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+
+        HudPayload {
+            platform: self.platform.subdir().to_string(),
+            in_game,
+            status: self.status.clone(),
+            frames_seen: self.frames_seen,
+            events_seen: self.events_seen,
+            num_players,
+            our_seat,
+            bakaze,
+            kyoku,
+            honba,
+            kyotaku,
+            turn_count,
+            dora_markers,
+            our_score,
+            shanten,
+            is_furiten,
+            avg_agari_rate,
+            waits_total,
+            waits,
+            best_attack_discard,
+            best_defence_discard,
+            discard_options,
+            bot_ready: self.mortal.is_some() || self.bot.is_some(),
+            bot_forced: self.last_forced,
+            model_name: self.model_name.clone(),
+            bot_candidates: self.last_candidates.clone(),
+            opponents,
+        }
+    }
+
+    pub fn hud_json(&self) -> String {
+        serde_json::to_string(&self.hud_payload()).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+fn platform_label(p: Platform) -> &'static str {
+    match p {
+        Platform::Majsoul => "雀魂",
+        Platform::Tenhou => "天凤",
+    }
+}
+
+fn is_own_action(ev: &MjaiEvent, seat: u8) -> bool {
+    match ev {
+        MjaiEvent::Dahai { actor, .. }
+        | MjaiEvent::Reach { actor, .. }
+        | MjaiEvent::Pon { actor, .. }
+        | MjaiEvent::Chi { actor, .. }
+        | MjaiEvent::Daiminkan { actor, .. }
+        | MjaiEvent::Ankan { actor, .. }
+        | MjaiEvent::Kakan { actor, .. }
+        | MjaiEvent::Hora { actor, .. }
+        | MjaiEvent::Nukidora { actor, .. } => *actor == seat,
+        _ => false,
+    }
+}
+
+fn bot_action_to_ui(act: BotAction, prob: f32) -> BotCandidateUi {
+    let prob_pct = (prob * 100.0).clamp(0.0, 100.0);
+    match act {
+        BotAction::Dahai { pai, tsumogiri } => BotCandidateUi {
+            action: "dahai".into(),
+            tile: Some(pai),
+            consumed: Vec::new(),
+            prob_pct,
+            tsumogiri,
+        },
+        BotAction::Reach { pai } => BotCandidateUi {
+            action: "reach".into(),
+            tile: if pai.is_empty() { None } else { Some(pai) },
+            consumed: Vec::new(),
+            prob_pct,
+            tsumogiri: false,
+        },
+        BotAction::Pon { pai, consumed, .. } => BotCandidateUi {
+            action: "pon".into(),
+            tile: Some(pai),
+            consumed,
+            prob_pct,
+            tsumogiri: false,
+        },
+        BotAction::Chi { pai, consumed, .. } => BotCandidateUi {
+            action: "chi".into(),
+            tile: Some(pai),
+            consumed,
+            prob_pct,
+            tsumogiri: false,
+        },
+        BotAction::Daiminkan { pai, consumed, .. } => BotCandidateUi {
+            action: "daiminkan".into(),
+            tile: Some(pai),
+            consumed,
+            prob_pct,
+            tsumogiri: false,
+        },
+        BotAction::Ankan { consumed } => BotCandidateUi {
+            action: "ankan".into(),
+            tile: consumed.first().cloned(),
+            consumed,
+            prob_pct,
+            tsumogiri: false,
+        },
+        BotAction::Kakan { pai, consumed } => BotCandidateUi {
+            action: "kakan".into(),
+            tile: Some(pai),
+            consumed,
+            prob_pct,
+            tsumogiri: false,
+        },
+        BotAction::Hora { .. } => BotCandidateUi {
+            action: "hora".into(),
+            tile: None,
+            consumed: Vec::new(),
+            prob_pct,
+            tsumogiri: false,
+        },
+        BotAction::Kyushu => BotCandidateUi {
+            action: "kyushu".into(),
+            tile: None,
+            consumed: Vec::new(),
+            prob_pct,
+            tsumogiri: false,
+        },
+        BotAction::Kita => BotCandidateUi {
+            action: "kita".into(),
+            tile: Some("N".into()),
+            consumed: Vec::new(),
+            prob_pct,
+            tsumogiri: false,
+        },
+        BotAction::Pass => BotCandidateUi {
+            action: "pass".into(),
+            tile: None,
+            consumed: Vec::new(),
+            prob_pct,
+            tsumogiri: false,
+        },
+    }
+}

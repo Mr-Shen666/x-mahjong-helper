@@ -1,0 +1,38 @@
+[package]
+name = "akagi_android_core"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Android JNI core library for Akagi (Majsoul/Tenhou protocol bridges, live game analysis, and embedded native_bot CNN inference)."
+
+[lib]
+name = "akagi_core"
+crate-type = ["cdylib", "rlib"]
+
+[build-dependencies]
+prost-build = "0.14"
+
+[dependencies]
+native_bot = { path = "../native_bot" }
+mortal_obs = { path = "../mortal_obs" }
+riichienv-core = "0.4.8"
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+percent-encoding = "2.3"
+prost = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_with = "3.18.0"
+tokio = { version = "1", features = ["sync", "macros", "rt"] }
+tracing = "0.1"
+jni = "0.21"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14"
+log = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
+

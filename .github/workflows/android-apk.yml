@@ -1,0 +1,88 @@
+name: Build Akagi Android APK (Mortal style_reach_high)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install protobuf compiler (for liqi.proto)
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
+      - name: Setup Python 3.12 & export style_reach_high.pth -> ONNX
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download & convert style_reach_high.pth to INT8 ONNX
+        run: |
+          pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
+          pip install --no-cache-dir onnx onnxruntime
+          python scripts/export_mortal_onnx.py \
+            --pth /tmp/style_reach_high.pth \
+            --out android/app/src/main/assets/style_reach_high.onnx
+
+      - name: Setup Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Run Rust core check
+        working-directory: rust
+        run: cargo check --workspace
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018"
+
+      - name: Build Rust JNI libraries (arm64-v8a & armeabi-v7a)
+        working-directory: rust
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          cargo ndk \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -o ../android/app/src/main/jniLibs \
+            build --release -p akagi_android_core
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Build Android Release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: akagi-android-style-reach-high-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error

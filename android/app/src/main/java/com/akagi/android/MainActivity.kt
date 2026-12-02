@@ -1,0 +1,211 @@
+package com.akagi.android
+
+import android.os.Bundle
+import android.view.WindowManager
+import android.webkit.WebView
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.akagi.android.ai.MortalOnnxRunner
+import com.akagi.android.jni.AkagiCore
+import com.akagi.android.model.GamePlatform
+import com.akagi.android.model.HudPayload
+import com.akagi.android.ui.AkagiHudOverlay
+import com.akagi.android.ui.PlatformSettingsDialog
+import com.akagi.android.webview.AkagiJsBridge
+import com.akagi.android.webview.createConfiguredGameWebView
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.Json
+
+class MainActivity : ComponentActivity() {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    private var sessionHandle: Long = 0L
+    private var gameWebView: WebView? = null
+    private var mortalRunner: MortalOnnxRunner? = null
+    private lateinit var jsBridge: AkagiJsBridge
+
+    private val hudFlow = MutableStateFlow(HudPayload())
+    private val loadingFlow = MutableStateFlow(true)
+    private val platformFlow = MutableStateFlow(GamePlatform.MAJSOUL_CN)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // Keep screen on and enter immersive fullscreen landscape mode
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+
+        sessionHandle = AkagiCore.nativeCreateSession(platformFlow.value.bridgeId)
+        val coreVersion = AkagiCore.nativeGetVersion()
+
+        // Load style_reach_high.onnx on a background thread so app launch stays instant
+        Thread({
+            val runner = MortalOnnxRunner(applicationContext)
+            mortalRunner = runner
+            if (sessionHandle != 0L) {
+                AkagiCore.nativeSetMortalEnabled(sessionHandle, runner.isReady)
+                refreshHudSnapshot()
+            }
+        }, "MortalModelLoader").start()
+
+        jsBridge = AkagiJsBridge { direction, bytes ->
+            val handle = sessionHandle
+            if (handle == 0L) return@AkagiJsBridge
+            val updatedJson = AkagiCore.nativeFeedFrame(handle, direction, bytes)
+            if (updatedJson.isNotEmpty()) {
+                try {
+                    hudFlow.value = json.decodeFromString<HudPayload>(updatedJson)
+                } catch (_: Exception) {
+                }
+
+                // If 4p Mortal v4 has a pending observation, run style_reach_high.onnx
+                val runner = mortalRunner
+                if (runner != null && runner.isReady) {
+                    val obs = AkagiCore.nativeTakeMortalObs(handle)
+                    if (obs != null) {
+                        val va = runner.infer(obs)
+                        if (va != null) {
+                            val afterMortalJson = AkagiCore.nativeSubmitMortalOutput(handle, va)
+                            if (afterMortalJson.isNotEmpty()) {
+                                try {
+                                    hudFlow.value = json.decodeFromString<HudPayload>(afterMortalJson)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (hudFlow.value.framesSeen % 20L == 0L) {
+                // Periodically refresh frame counter while waiting in lobby
+                refreshHudSnapshot()
+            }
+        }
+
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                val hud by hudFlow.collectAsState()
+                val loading by loadingFlow.collectAsState()
+                val platform by platformFlow.collectAsState()
+                var showSettings by remember { mutableStateOf(false) }
+                var hudAlpha by remember { mutableFloatStateOf(0.82f) }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            createConfiguredGameWebView(
+                                context = ctx,
+                                jsBridge = jsBridge,
+                                onLoadingChanged = { isLoading -> loadingFlow.value = isLoading }
+                            ).also { webView ->
+                                gameWebView = webView
+                                webView.loadUrl(platform.url)
+                            }
+                        }
+                    )
+
+                    if (loading) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.TopCenter),
+                            color = Color(0xFF38BDF8),
+                            trackColor = Color.Transparent
+                        )
+                    }
+
+                    AkagiHudOverlay(
+                        hud = hud,
+                        platform = platform,
+                        hudAlpha = hudAlpha,
+                        onOpenSettings = { showSettings = true },
+                        onReload = { gameWebView?.reload() }
+                    )
+
+                    if (showSettings) {
+                        PlatformSettingsDialog(
+                            currentPlatform = platform,
+                            hudAlpha = hudAlpha,
+                            coreVersion = coreVersion,
+                            onSelectPlatform = { next ->
+                                platformFlow.value = next
+                                if (sessionHandle != 0L) {
+                                    AkagiCore.nativeSwitchPlatform(sessionHandle, next.bridgeId)
+                                    refreshHudSnapshot()
+                                }
+                                gameWebView?.loadUrl(next.url)
+                                showSettings = false
+                            },
+                            onHudAlphaChange = { hudAlpha = it },
+                            onResetSession = {
+                                if (sessionHandle != 0L) {
+                                    AkagiCore.nativeReset(sessionHandle)
+                                    refreshHudSnapshot()
+                                }
+                            },
+                            onDismiss = { showSettings = false }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshHudSnapshot() {
+        val handle = sessionHandle
+        if (handle == 0L) return
+        val raw = AkagiCore.nativeGetHudJson(handle)
+        if (raw.isNotEmpty()) {
+            try {
+                hudFlow.value = json.decodeFromString<HudPayload>(raw)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        jsBridge.shutdown()
+        mortalRunner?.close()
+        mortalRunner = null
+        gameWebView?.destroy()
+        gameWebView = null
+        if (sessionHandle != 0L) {
+            AkagiCore.nativeDestroySession(sessionHandle)
+            sessionHandle = 0L
+        }
+    }
+}

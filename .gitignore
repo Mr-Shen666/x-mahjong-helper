@@ -1,0 +1,15 @@
+# Rust
+rust/target/
+**/*.rs.bk
+
+# Android / Gradle
+android/.gradle/
+android/.idea/
+android/local.properties
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/*.onnx
+*.pth
+*.iml
+.DS_Store
