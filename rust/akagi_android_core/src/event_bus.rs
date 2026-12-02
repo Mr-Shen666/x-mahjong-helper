@@ -10,6 +10,7 @@ pub type AnalysisBus = broadcast::Sender<AnalysisResult>;
 #[derive(Debug, Clone)]
 pub struct TrackedEvent {
     pub event: MjaiEvent,
+    pub can_act: bool,
 }
 
 pub fn mjai_bus() -> MjaiBus {

@@ -2,6 +2,10 @@ pub mod mjai;
 
 pub use mjai::{GameEndReason, GameMeta, MjaiEvent};
 
+pub mod history {
+    pub use super::{MatchInfo, Platform};
+}
+
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 

@@ -488,8 +488,7 @@ fn is_own_action(ev: &MjaiEvent, seat: u8) -> bool {
         | MjaiEvent::Daiminkan { actor, .. }
         | MjaiEvent::Ankan { actor, .. }
         | MjaiEvent::Kakan { actor, .. }
-        | MjaiEvent::Hora { actor, .. }
-        | MjaiEvent::Nukidora { actor, .. } => *actor == seat,
+        | MjaiEvent::Hora { actor, .. } => *actor == seat,
         _ => false,
     }
 }

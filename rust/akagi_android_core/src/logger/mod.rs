@@ -4,6 +4,7 @@ pub use flow::FlowLogger;
 
 use anyhow::Result;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Minimal session handle for bridge compatibility on Android.
 /// Bridges check `Option<Arc<Session>>`; on Android we pass `None` to avoid
@@ -26,7 +27,7 @@ impl Session {
         subdir: &str,
         file_name: &str,
         label: impl Into<String>,
-    ) -> Result<FlowLogger> {
-        FlowLogger::new(&self.dir, subdir, file_name, label)
+    ) -> Result<Arc<FlowLogger>> {
+        FlowLogger::new(&self.dir, subdir, file_name, label).map(Arc::new)
     }
 }

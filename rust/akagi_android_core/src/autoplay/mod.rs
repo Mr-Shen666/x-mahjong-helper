@@ -15,7 +15,7 @@ pub mod majsoul {
         impl LogReportSample {
             pub fn from_payload(
                 _payload: &Value,
-                _game_id: Option<String>,
+                _game_id: Option<u64>,
                 _now: Instant,
             ) -> Option<Self> {
                 None
