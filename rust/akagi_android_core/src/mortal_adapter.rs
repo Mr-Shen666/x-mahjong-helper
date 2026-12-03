@@ -77,12 +77,11 @@ impl MortalAdapter {
     }
 
     /// Returns the Majsoul action button names currently offered to our seat.
+    /// In Majsoul, whenever ANY action button (including own-turn Riichi / Zimo / Kan / Kyushu)
+    /// is shown, the rightmost slot `ACTIONS[0]` is ALWAYS the "跳过" (Pass) button.
     pub fn available_ops(&self) -> Vec<String> {
         let c = self.state.last_cans();
         let mut ops = Vec::new();
-        if c.can_pass() {
-            ops.push("pass".into());
-        }
         if c.can_chi() {
             ops.push("chi".into());
         }
@@ -109,6 +108,9 @@ impl MortalAdapter {
         }
         if c.can_ryukyoku {
             ops.push("kyushu".into());
+        }
+        if !ops.is_empty() || c.can_pass() {
+            ops.push("pass".into());
         }
         ops
     }
@@ -158,14 +160,41 @@ impl MortalAdapter {
             .take(3)
             .map(|(&(idx, _), &e)| {
                 let prob_pct = ((e / sum_exp) * 100.0).clamp(0.0, 100.0);
-                self.action_idx_to_ui(idx, prob_pct)
+                self.action_idx_to_ui(idx, prob_pct, a)
             })
             .collect();
 
         (candidates, forced)
     }
 
-    fn action_idx_to_ui(&self, idx: usize, prob_pct: f32) -> BotCandidateUi {
+    /// Pick the best legal tile to discard when declaring Riichi, using Mortal's
+    /// advantage logits `a[0..37]` filtered to legal tenpai-producing discards.
+    fn pick_riichi_discard(&self, a: &[f32]) -> (Option<String>, bool) {
+        if !self.state.last_cans().can_discard {
+            return (None, false);
+        }
+        let mut cands = self.state.discard_candidates_with_unconditional_tenpai_aka();
+        if !cands.iter().any(|&ok| ok) {
+            cands = self.state.discard_candidates_aka();
+        }
+        let best_idx = cands
+            .iter()
+            .enumerate()
+            .filter(|&(_, &ok)| ok)
+            .max_by(|&(i, _), &(j, _)| a[i].total_cmp(&a[j]))
+            .map(|(i, _)| i);
+        let Some(idx) = best_idx else {
+            return (None, false);
+        };
+        let tile = Tile::try_from(idx).ok().map(|t| t.to_string());
+        let tsumogiri = self
+            .state
+            .last_self_tsumo()
+            .is_some_and(|t| t.as_usize() == idx);
+        (tile, tsumogiri)
+    }
+
+    fn action_idx_to_ui(&self, idx: usize, prob_pct: f32, a: &[f32]) -> BotCandidateUi {
         let last_tile = self.state.last_kawa_tile().map(|t| t.to_string());
         match idx {
             0..=36 => {
@@ -184,13 +213,16 @@ impl MortalAdapter {
                     tsumogiri,
                 }
             }
-            37 => BotCandidateUi {
-                action: "reach".into(),
-                tile: None,
-                consumed: Vec::new(),
-                prob_pct,
-                tsumogiri: false,
-            },
+            37 => {
+                let (reach_tile, tsumogiri) = self.pick_riichi_discard(a);
+                BotCandidateUi {
+                    action: "reach".into(),
+                    tile: reach_tile,
+                    consumed: Vec::new(),
+                    prob_pct,
+                    tsumogiri,
+                }
+            }
             38..=40 => BotCandidateUi {
                 action: "chi".into(),
                 tile: last_tile,

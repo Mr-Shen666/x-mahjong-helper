@@ -59,17 +59,36 @@ class MajsoulAutoPlayer(
 
         val minMs = (config.minDelaySec.coerceAtLeast(0.1f) * 1000f).toLong()
         val maxMs = (max(config.maxDelaySec, config.minDelaySec) * 1000f).toLong()
-        val delayMs = if (maxMs > minMs) {
+        val baseDelayMs = if (maxMs > minMs) {
             Random.nextLong(minMs, maxMs + 1)
         } else {
             minMs
         }
+        // On the dealer's very first turn of a round (turnCount == 0), Majsoul plays a ~4.2s
+        // round-banner & tile-dealing animation before the hand becomes clickable.
+        val openingGraceMs = if (hud.turnCount == 0) OPENING_DEAL_ANIM_MS else 0L
+        val delayMs = baseDelayMs + openingGraceMs
 
         val snapshotHud = hud
+        scheduleAttempt(snapshotHud, top, delayMs, attempt = 0)
+    }
+
+    private fun scheduleAttempt(
+        snapshotHud: HudPayload,
+        cand: BotCandidateUi,
+        delayMs: Long,
+        attempt: Int
+    ) {
         val runnable = Runnable {
             // Abort if a newer decision already arrived (prevents stale misclicks)
             if (latestDecisionSeq != snapshotHud.decisionSeq) return@Runnable
-            executeDecision(snapshotHud, top)
+            executeDecision(snapshotHud, cand)
+
+            // Self-healing retry: if an animation swallowed the click and the same
+            // decision is still open 2.8s later, retry up to 2 times.
+            if (attempt < MAX_RETRIES) {
+                scheduleAttempt(snapshotHud, cand, RETRY_INTERVAL_MS, attempt + 1)
+            }
         }
         pendingMoveRunnable = runnable
         handler.postDelayed(runnable, delayMs)
@@ -88,11 +107,31 @@ class MajsoulAutoPlayer(
                     }
                 }, 130L)
             }
+            "reach" -> {
+                // Step 1: Click the Riichi button (with "pass" guaranteed at slot 0 -> Riichi at slot 1+)
+                clickActionButton(wv, hud.availableOps, "reach")
+                // Step 2: After Majsoul enters riichi-discard selection mode, click the predicted tile
+                if (cand.tile != null) {
+                    val pt = resolveDiscardCoord(hud, cand)
+                    if (pt != null) {
+                        handler.postDelayed({
+                            if (latestDecisionSeq == hud.decisionSeq) {
+                                tapNormalized(wv, pt.first, pt.second)
+                                handler.postDelayed({
+                                    if (latestDecisionSeq == hud.decisionSeq) {
+                                        tapNormalized(wv, pt.first, pt.second)
+                                    }
+                                }, 140L)
+                            }
+                        }, 550L)
+                    }
+                }
+            }
             "hora" -> {
                 val op = if (hud.availableOps.contains("zimo")) "zimo" else "ron"
                 clickActionButton(wv, hud.availableOps, op)
             }
-            "reach", "pon", "chi", "daiminkan", "ankan", "kakan", "kyushu", "kita", "pass" -> {
+            "pon", "chi", "daiminkan", "ankan", "kakan", "kyushu", "kita", "pass" -> {
                 clickActionButton(wv, hud.availableOps, cand.action)
             }
         }
@@ -146,10 +185,11 @@ class MajsoulAutoPlayer(
         availableOps: List<String>,
         targetOp: String
     ) {
-        val ops = if (availableOps.contains(targetOp)) {
-            availableOps
-        } else {
-            availableOps + targetOp
+        val ops = buildList {
+            addAll(availableOps)
+            if (!contains(targetOp)) add(targetOp)
+            // Majsoul always places the "跳过" (Pass) button at slot 0 whenever any action button shows
+            if (!contains("pass")) add("pass")
         }
         val sorted = ops.distinct().sortedBy { opPriority(it) }
         val slotIdx = sorted.indexOf(targetOp).coerceIn(0, ACTIONS.lastIndex)
@@ -272,6 +312,9 @@ class MajsoulAutoPlayer(
     companion object {
         private const val TAG = "MajsoulAutoPlayer"
         private const val TSUMO_SPACE = 0.246875
+        private const val OPENING_DEAL_ANIM_MS = 4200L
+        private const val RETRY_INTERVAL_MS = 2800L
+        private const val MAX_RETRIES = 2
 
         private val TILES = arrayOf(
             2.23125 to 8.3625,

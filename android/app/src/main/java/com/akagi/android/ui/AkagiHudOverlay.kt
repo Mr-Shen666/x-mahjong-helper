@@ -105,7 +105,7 @@ fun AkagiHudOverlay(
             .clip(shape)
             .background(bgColor)
             .border(1.dp, borderColor, shape)
-            .widthIn(min = 156.dp, max = 196.dp)
+            .widthIn(min = 166.dp, max = 208.dp)
             .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -406,7 +406,9 @@ private fun CompactCandidateRow(cand: BotCandidateUi, isTop: Boolean) {
             color = if (isTop) Color.White else Color(0xFF94A3B8),
             fontSize = 10.sp,
             fontWeight = if (isTop) FontWeight.Bold else FontWeight.Normal,
-            modifier = Modifier.width(28.dp)
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.width(35.dp)
         )
     }
 }
