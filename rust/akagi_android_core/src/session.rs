@@ -177,15 +177,19 @@ impl AkagiSession {
     }
 
     pub fn submit_mortal_output(&mut self, va: &[f32]) -> String {
-        if let Some(mortal) = self.mortal.as_mut() {
-            let (mut cands, forced) = mortal.decode_va(va);
+        let decoded = self.mortal.as_mut().map(|mortal| {
+            let (cands, forced) = mortal.decode_va(va);
+            let pending_reach = mortal.has_pending_reach_obs();
+            (cands, forced, pending_reach)
+        });
+        if let Some((mut cands, forced, pending_reach)) = decoded {
             if !cands.is_empty() {
-                self.annotate_call_options(&mut cands);
+                annotate_call_options(&self.wire_ops, &mut cands);
                 self.last_candidates = cands;
                 self.last_forced = forced;
                 // If a 2nd-pass Reach discard inference is queued, hold decision_seq until
                 // submit_reach_output finishes so AutoPlay never acts before 2nd pass completes.
-                if !mortal.has_pending_reach_obs() {
+                if !pending_reach {
                     self.decision_seq = self.decision_seq.wrapping_add(1);
                 }
             }
@@ -250,48 +254,51 @@ impl AkagiSession {
         frame.extend_from_slice(&wrapper);
         frame
     }
+}
 
-    fn annotate_call_options(&self, cands: &mut [BotCandidateUi]) {
-        for cand in cands.iter_mut() {
-            if !matches!(cand.action.as_str(), "chi" | "pon" | "ankan" | "kakan") {
-                continue;
-            }
-            let Some(wire_op) = self.wire_ops.iter().find(|w| w.op_name == cand.action) else {
-                continue;
-            };
-            let count = wire_op.combinations.len();
-            if count <= 1 {
-                cand.call_option_count = count;
-                cand.call_option_idx = if count == 1 { Some(0) } else { None };
-                continue;
-            }
+fn annotate_call_options(wire_ops: &[WireOp], cands: &mut [BotCandidateUi]) {
+    for cand in cands.iter_mut() {
+        if !matches!(cand.action.as_str(), "chi" | "pon" | "ankan" | "kakan") {
+            continue;
+        }
+        let Some(wire_op) = wire_ops.iter().find(|w| w.op_name == cand.action) else {
+            continue;
+        };
+        let count = wire_op.combinations.len();
+        if count <= 1 {
             cand.call_option_count = count;
-            // Match exact consumed tiles (sorted) against Majsoul's wire combination list
-            let mut want: Vec<String> = cand.consumed.clone();
-            want.sort();
-            let exact = wire_op.combinations.iter().position(|comb| {
-                let mut c = comb.clone();
-                c.sort();
-                c == want
-            });
-            let idx = exact.or_else(|| {
-                let mut want_deaka: Vec<String> = want
+            cand.call_option_idx = if count == 1 { Some(0) } else { None };
+            continue;
+        }
+        cand.call_option_count = count;
+        // Match exact consumed tiles (sorted) against Majsoul's wire combination list
+        let mut want: Vec<String> = cand.consumed.clone();
+        want.sort();
+        let exact = wire_op.combinations.iter().position(|comb| {
+            let mut c = comb.clone();
+            c.sort();
+            c == want
+        });
+        let idx = exact.or_else(|| {
+            let mut want_deaka: Vec<String> = want
+                .iter()
+                .map(|t| t.strip_suffix('r').unwrap_or(t).to_string())
+                .collect();
+            want_deaka.sort();
+            wire_op.combinations.iter().position(|comb| {
+                let mut c: Vec<String> = comb
                     .iter()
                     .map(|t| t.strip_suffix('r').unwrap_or(t).to_string())
                     .collect();
-                want_deaka.sort();
-                wire_op.combinations.iter().position(|comb| {
-                    let mut c: Vec<String> = comb
-                        .iter()
-                        .map(|t| t.strip_suffix('r').unwrap_or(t).to_string())
-                        .collect();
-                    c.sort();
-                    c == want_deaka
-                })
-            });
-            cand.call_option_idx = idx.or(Some(0));
-        }
+                c.sort();
+                c == want_deaka
+            })
+        });
+        cand.call_option_idx = idx.or(Some(0));
     }
+}
+
+impl AkagiSession {
 
     fn make_bridge(platform: Platform) -> Box<dyn Bridge> {
         match platform {
@@ -545,7 +552,7 @@ impl AkagiSession {
                             .into_iter()
                             .map(|(act, prob)| bot_action_to_ui(act, prob))
                             .collect();
-                        self.annotate_call_options(&mut cands);
+                        annotate_call_options(&self.wire_ops, &mut cands);
                         self.last_candidates = cands;
                         self.decision_seq = self.decision_seq.wrapping_add(1);
                     }
