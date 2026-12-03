@@ -1,27 +1,48 @@
 package com.akagi.android
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -36,6 +57,7 @@ import com.akagi.android.model.MajsoulRankedRoom
 import com.akagi.android.ui.AkagiHudOverlay
 import com.akagi.android.ui.PlatformSettingsDialog
 import com.akagi.android.webview.AkagiJsBridge
+import com.akagi.android.webview.GamePageState
 import com.akagi.android.webview.createConfiguredGameWebView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
@@ -47,14 +69,14 @@ class MainActivity : ComponentActivity() {
         isLenient = true
     }
 
-    private var sessionHandle: Long = 0L
+    @Volatile private var sessionHandle: Long = 0L
     private var gameWebView: WebView? = null
-    private var mortalRunner: MortalOnnxRunner? = null
+    @Volatile private var mortalRunner: MortalOnnxRunner? = null
     private lateinit var jsBridge: AkagiJsBridge
     private lateinit var autoPlayer: MajsoulAutoPlayer
 
     private val hudFlow = MutableStateFlow(HudPayload())
-    private val loadingFlow = MutableStateFlow(true)
+    private val pageStateFlow = MutableStateFlow<GamePageState>(GamePageState.Loading)
     private val platformFlow = MutableStateFlow(GamePlatform.MAJSOUL_CN)
     private val autoPlayFlow = MutableStateFlow(AutoPlayConfig())
 
@@ -74,18 +96,8 @@ class MainActivity : ComponentActivity() {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
 
-        sessionHandle = AkagiCore.nativeCreateSession(platformFlow.value.bridgeId)
         val coreVersion = AkagiCore.nativeGetVersion()
-
-        // Load style_reach_high.onnx on a background thread so app launch stays instant
-        Thread({
-            val runner = MortalOnnxRunner(applicationContext)
-            mortalRunner = runner
-            if (sessionHandle != 0L) {
-                AkagiCore.nativeSetMortalEnabled(sessionHandle, runner.isReady)
-                refreshHudSnapshot()
-            }
-        }, "MortalModelLoader").start()
+        sessionHandle = AkagiCore.nativeCreateSession(platformFlow.value.bridgeId)
 
         jsBridge = AkagiJsBridge { direction, bytes ->
             val handle = sessionHandle
@@ -111,35 +123,51 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // Load style_reach_high.onnx on a background thread so startup stays instant
+        Thread({
+            val runner = MortalOnnxRunner(applicationContext)
+            mortalRunner = runner
+            jsBridge.execute {
+                val handle = sessionHandle
+                if (handle != 0L) {
+                    AkagiCore.nativeSetMortalEnabled(handle, runner.isReady)
+                    refreshHudSnapshot()
+                }
+            }
+        }, "MortalModelLoader").start()
+
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val hud by hudFlow.collectAsState()
-                val loading by loadingFlow.collectAsState()
+                val pageState by pageStateFlow.collectAsState()
                 val platform by platformFlow.collectAsState()
                 val autoPlayCfg by autoPlayFlow.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
                 var hudAlpha by remember { mutableFloatStateOf(0.82f) }
+                var webViewKey by remember { mutableIntStateOf(0) }
 
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black)
                 ) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            createConfiguredGameWebView(
-                                context = ctx,
-                                jsBridge = jsBridge,
-                                onLoadingChanged = { isLoading -> loadingFlow.value = isLoading }
-                            ).also { webView ->
-                                gameWebView = webView
-                                webView.loadUrl(platform.url)
+                    key(webViewKey) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                createConfiguredGameWebView(
+                                    context = ctx,
+                                    jsBridge = jsBridge,
+                                    onPageStateChanged = { state -> pageStateFlow.value = state }
+                                ).also { webView ->
+                                    gameWebView = webView
+                                    webView.loadUrl(platform.url)
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
 
-                    if (loading) {
+                    if (pageState is GamePageState.Loading) {
                         LinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -149,12 +177,103 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    val errState = pageState as? GamePageState.Error
+                    if (errState != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.85f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .widthIn(max = 420.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF0F172A))
+                                    .padding(16.dp)
+                            ) {
+                                Text(
+                                    text = errState.message,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                errState.diagnostics?.let { diag ->
+                                    Text(
+                                        text = diag,
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            pageStateFlow.value = GamePageState.Loading
+                                            if (errState.rendererGone) {
+                                                gameWebView?.destroy()
+                                                gameWebView = null
+                                                webViewKey++
+                                            } else {
+                                                gameWebView?.loadUrl(platform.url)
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF0284C7)
+                                        )
+                                    ) {
+                                        Text("重新加载", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            errState.diagnostics?.let { diag ->
+                                                val cm = getSystemService(Context.CLIPBOARD_SERVICE)
+                                                    as? ClipboardManager
+                                                cm?.setPrimaryClip(
+                                                    ClipData.newPlainText("Akagi诊断", diag)
+                                                )
+                                                Toast.makeText(
+                                                    this@MainActivity,
+                                                    "已复制诊断信息",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    ) {
+                                        Text("复制诊断", fontSize = 12.sp, color = Color.White)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                startActivity(
+                                                    Intent(
+                                                        Intent.ACTION_VIEW,
+                                                        Uri.parse(platform.url)
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Text("浏览器打开", fontSize = 12.sp, color = Color.White)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     AkagiHudOverlay(
                         hud = hud,
                         autoPlayConfig = autoPlayCfg,
                         hudAlpha = hudAlpha,
                         onOpenSettings = { showSettings = true },
-                        onReload = { gameWebView?.reload() }
+                        onReload = {
+                            pageStateFlow.value = GamePageState.Loading
+                            gameWebView?.reload()
+                        }
                     )
 
                     if (showSettings) {
@@ -165,10 +284,14 @@ class MainActivity : ComponentActivity() {
                             coreVersion = coreVersion,
                             onSelectPlatform = { next ->
                                 platformFlow.value = next
+                                pageStateFlow.value = GamePageState.Loading
                                 autoPlayer.cancelAll()
-                                if (sessionHandle != 0L) {
-                                    AkagiCore.nativeSwitchPlatform(sessionHandle, next.bridgeId)
-                                    refreshHudSnapshot()
+                                jsBridge.execute {
+                                    val handle = sessionHandle
+                                    if (handle != 0L) {
+                                        AkagiCore.nativeSwitchPlatform(handle, next.bridgeId)
+                                        refreshHudSnapshot()
+                                    }
                                 }
                                 gameWebView?.loadUrl(next.url)
                                 showSettings = false
@@ -183,9 +306,12 @@ class MainActivity : ComponentActivity() {
                             onHudAlphaChange = { hudAlpha = it },
                             onResetSession = {
                                 autoPlayer.cancelAll()
-                                if (sessionHandle != 0L) {
-                                    AkagiCore.nativeReset(sessionHandle)
-                                    refreshHudSnapshot()
+                                jsBridge.execute {
+                                    val handle = sessionHandle
+                                    if (handle != 0L) {
+                                        AkagiCore.nativeReset(handle)
+                                        refreshHudSnapshot()
+                                    }
                                 }
                             },
                             onDismiss = { showSettings = false }
@@ -194,6 +320,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        gameWebView?.onResume()
+        gameWebView?.resumeTimers()
+    }
+
+    override fun onPause() {
+        gameWebView?.onPause()
+        super.onPause()
     }
 
     private fun publishHudJson(raw: String) {
@@ -239,14 +376,17 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         autoPlayer.cancelAll()
-        jsBridge.shutdown()
-        mortalRunner?.close()
-        mortalRunner = null
         gameWebView?.destroy()
         gameWebView = null
-        if (sessionHandle != 0L) {
-            AkagiCore.nativeDestroySession(sessionHandle)
-            sessionHandle = 0L
+        val handleToDestroy = sessionHandle
+        sessionHandle = 0L
+        val runnerToClose = mortalRunner
+        mortalRunner = null
+        jsBridge.shutdown {
+            runnerToClose?.close()
+            if (handleToDestroy != 0L) {
+                AkagiCore.nativeDestroySession(handleToDestroy)
+            }
         }
     }
 }
