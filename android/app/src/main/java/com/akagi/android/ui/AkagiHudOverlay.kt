@@ -41,8 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.akagi.android.model.AutoPlayConfig
 import com.akagi.android.model.BotCandidateUi
-import com.akagi.android.model.GamePlatform
 import com.akagi.android.model.HudPayload
 import kotlin.math.roundToInt
 
@@ -51,11 +51,11 @@ private fun actionLabel(action: String): String = when (action) {
     "reach" -> "立直"
     "pon" -> "碰"
     "chi" -> "吃"
-    "daiminkan" -> "大明杠"
+    "daiminkan" -> "明杠"
     "ankan" -> "暗杠"
     "kakan" -> "加杠"
     "hora" -> "和牌"
-    "kyushu" -> "九种九牌"
+    "kyushu" -> "九种"
     "kita" -> "拔北"
     "pass" -> "跳过"
     else -> action
@@ -78,19 +78,19 @@ private fun shantenLabel(shanten: Int): String = when {
 @Composable
 fun AkagiHudOverlay(
     hud: HudPayload,
-    platform: GamePlatform,
+    autoPlayConfig: AutoPlayConfig,
     hudAlpha: Float,
     onOpenSettings: () -> Unit,
     onReload: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var offsetX by remember { mutableFloatStateOf(16f) }
-    var offsetY by remember { mutableFloatStateOf(16f) }
-    var collapsed by remember { mutableStateOf(false) }
+    var offsetX by remember { mutableFloatStateOf(12f) }
+    var offsetY by remember { mutableFloatStateOf(12f) }
+    var collapsed by remember { mutableStateOf(true) }
 
     val bgColor = Color(0xFF0F172A).copy(alpha = hudAlpha)
     val borderColor = Color(0xFF38BDF8).copy(alpha = 0.45f)
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
 
     Box(
         modifier = modifier
@@ -105,11 +105,11 @@ fun AkagiHudOverlay(
             .clip(shape)
             .background(bgColor)
             .border(1.dp, borderColor, shape)
-            .widthIn(min = 190.dp, max = 270.dp)
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .widthIn(min = 156.dp, max = 196.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            // Top bar (draggable handle + quick status + actions)
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            // Compact Header (no "Akagi · 雀魂国服" text)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -117,12 +117,12 @@ fun AkagiHudOverlay(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.clickable { collapsed = !collapsed }
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
                             .background(
                                 when {
@@ -132,222 +132,246 @@ fun AkagiHudOverlay(
                                 }
                             )
                     )
-                    Text(
-                        text = if (hud.inGame) {
-                            "${windLabel(hud.bakaze)}${hud.kyoku}局 ${hud.honba}本"
-                        } else {
-                            "Akagi · ${platform.displayName}"
-                        },
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (hud.inGame) {
+                        Text(
+                            text = "${windLabel(hud.bakaze)}${hud.kyoku}局 ${hud.honba}本",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (autoPlayConfig.enabled) {
+                        Text(
+                            text = "自动",
+                            color = Color(0xFF0F172A),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color(0xFF4ADE80))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = "刷新",
                         tint = Color(0xFF94A3B8),
                         modifier = Modifier
-                            .size(16.dp)
+                            .size(15.dp)
                             .clickable { onReload() }
                     )
                     Icon(
                         imageVector = Icons.Default.Settings,
-                        contentDescription = "设置与平台",
+                        contentDescription = "设置",
                         tint = Color(0xFF94A3B8),
                         modifier = Modifier
-                            .size(16.dp)
+                            .size(15.dp)
                             .clickable { onOpenSettings() }
                     )
                     Icon(
                         imageVector = if (collapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
-                        contentDescription = "折叠",
+                        contentDescription = "展开/缩小",
                         tint = Color(0xFFCBD5E1),
                         modifier = Modifier
-                            .size(18.dp)
+                            .size(16.dp)
                             .clickable { collapsed = !collapsed }
                     )
                 }
             }
 
-            if (collapsed) {
-                // Compact single-line summary when collapsed
-                val top = hud.botCandidates.firstOrNull()
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (top != null) {
-                        Text(
-                            text = "AI: ${actionLabel(top.action)}",
-                            color = Color(0xFF38BDF8),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (top.tile != null) {
-                            TileView(tile = top.tile, width = 20.dp, height = 28.dp)
-                        }
-                        Text(
-                            text = "${top.probPct.roundToInt()}%",
-                            color = Color(0xFFE2E8F0),
-                            fontSize = 11.sp
-                        )
-                    } else {
-                        Text(
-                            text = hud.shanten?.let { shantenLabel(it) } ?: hud.status,
-                            color = Color(0xFFCBD5E1),
-                            fontSize = 11.sp
-                        )
+            // Top-3 AI Recommendations (shown in BOTH collapsed and expanded modes)
+            if (hud.botCandidates.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    hud.botCandidates.take(3).forEachIndexed { idx, cand ->
+                        CompactCandidateRow(cand = cand, isTop = idx == 0)
                     }
                 }
             } else {
-                // Expanded full HUD
-                if (!hud.inGame) {
-                    Text(
-                        text = hud.status,
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 11.sp
-                    )
-                    Text(
-                        text = "已捕获 WS 帧: ${hud.framesSeen} · 事件: ${hud.eventsSeen}",
-                        color = Color(0xFF64748B),
-                        fontSize = 10.sp
-                    )
-                } else {
-                    // Dora + Shanten + Agari rate strip
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        hud.shanten?.let { s ->
-                            val badgeBg = if (s <= 0) Color(0xFF16A34A) else Color(0xFF1E293B)
+                Text(
+                    text = if (hud.inGame) {
+                        hud.shanten?.let { shantenLabel(it) } ?: "等待出牌"
+                    } else {
+                        "等待对局"
+                    },
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.sp
+                )
+            }
+
+            // Expanded Details: Expected Points + Live Tenpai Rate + Shanten / Waits / Dora
+            if (!collapsed && hud.inGame) {
+                HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
+
+                // Shanten + Furiten + Agari Rate + Dora
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    hud.shanten?.let { s ->
+                        Text(
+                            text = shantenLabel(s),
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(if (s <= 0) Color(0xFF16A34A) else Color(0xFF1E293B))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                    if (hud.isFuriten) {
+                        Text(
+                            text = "振听",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color(0xFFDC2626))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                    hud.avgAgariRate?.let { rate ->
+                        if (rate > 0.1) {
                             Text(
-                                text = shantenLabel(s),
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(badgeBg)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        if (hud.isFuriten) {
-                            Text(
-                                text = "振听",
-                                color = Color.White,
+                                text = "和${rate.roundToInt()}%",
+                                color = Color(0xFFFDE047),
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFFDC2626))
-                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
-                        hud.avgAgariRate?.let { rate ->
-                            if (rate > 0.1) {
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (hud.doraMarkers.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            hud.doraMarkers.take(2).forEach { d ->
+                                TileView(tile = d, width = 16.dp, height = 22.dp)
+                            }
+                        }
+                    }
+                }
+
+                // Expected Points (预计点数)
+                val dama = hud.damaPoint?.roundToInt() ?: 0
+                val riichi = hud.riichiPoint?.roundToInt() ?: 0
+                val expected = hud.mixedRoundPoint?.roundToInt()
+                if (dama > 0 || riichi > 0 || expected != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "预计点数",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (dama > 0) {
                                 Text(
-                                    text = "和率 ${rate.roundToInt()}%",
+                                    text = "默 $dama",
+                                    color = Color(0xFFE2E8F0),
+                                    fontSize = 10.sp
+                                )
+                            }
+                            if (riichi > 0) {
+                                Text(
+                                    text = "立 $riichi",
                                     color = Color(0xFFFDE047),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.weight(1f))
-                        if (hud.doraMarkers.isNotEmpty()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                hud.doraMarkers.take(3).forEach { d ->
-                                    TileView(tile = d, width = 18.dp, height = 25.dp)
-                                }
-                            }
-                        }
-                    }
-
-                    // AI Recommendations (Top-3 from embedded native_bot)
-                    if (hud.botCandidates.isNotEmpty()) {
-                        HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            hud.botCandidates.take(3).forEachIndexed { idx, cand ->
-                                BotCandidateRow(cand = cand, isTop = idx == 0)
-                            }
-                        }
-                    }
-
-                    // Waits row
-                    if (hud.waits.isNotEmpty()) {
-                        HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "待${hud.waitsTotal ?: 0}枚",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 10.sp
-                            )
-                            hud.waits.take(6).forEach { w ->
-                                TileView(tile = w.tile, width = 20.dp, height = 28.dp)
-                            }
-                        }
-                    }
-
-                    // Attack / Defence quick hint
-                    if (hud.bestAttackDiscard != null || hud.bestDefenceDiscard != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            hud.bestAttackDiscard?.let { atk ->
-                                Text(
-                                    text = "攻:${tileDisplayName(atk)}",
-                                    color = Color(0xFFFB923C),
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
-                            hud.bestDefenceDiscard?.let { def ->
+                            if (expected != null && (dama == 0 && riichi == 0 || expected != 0)) {
+                                val sign = if (expected > 0) "+" else ""
                                 Text(
-                                    text = "守:${tileDisplayName(def)}",
-                                    color = Color(0xFF34D399),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "期望 $sign$expected",
+                                    color = if (expected >= 0) Color(0xFF4ADE80) else Color(0xFFF87171),
+                                    fontSize = 10.sp
                                 )
                             }
                         }
                     }
+                }
 
-                    // Opponents tenpai / riichi strip
-                    if (hud.opponents.isNotEmpty()) {
-                        HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
+                // Live Opponents Tenpai Rate (实时听牌率)
+                if (hud.opponents.isNotEmpty()) {
+                    HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "实时听牌率",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             hud.opponents.forEach { opp ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
                                         text = "座${opp.seat}",
                                         color = Color(0xFF94A3B8),
-                                        fontSize = 10.sp
+                                        fontSize = 9.sp
                                     )
                                     Text(
                                         text = if (opp.isRiichi) "立直" else "${opp.tenpaiRate.roundToInt()}%",
-                                        color = if (opp.isRiichi) Color(0xFFF87171) else Color(0xFFE2E8F0),
+                                        color = if (opp.isRiichi) Color(0xFFF87171) else Color(0xFF38BDF8),
                                         fontSize = 10.sp,
-                                        fontWeight = if (opp.isRiichi) FontWeight.Bold else FontWeight.Normal
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Waits & Attack/Defence hint
+                if (hud.waits.isNotEmpty()) {
+                    HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "待${hud.waitsTotal ?: 0}",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 9.sp
+                        )
+                        hud.waits.take(5).forEach { w ->
+                            TileView(tile = w.tile, width = 18.dp, height = 25.dp)
+                        }
+                    }
+                }
+
+                if (hud.bestAttackDiscard != null || hud.bestDefenceDiscard != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        hud.bestAttackDiscard?.let { atk ->
+                            Text(
+                                text = "攻:${tileDisplayName(atk)}",
+                                color = Color(0xFFFB923C),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        hud.bestDefenceDiscard?.let { def ->
+                            Text(
+                                text = "守:${tileDisplayName(def)}",
+                                color = Color(0xFF34D399),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -357,52 +381,50 @@ fun AkagiHudOverlay(
 }
 
 @Composable
-private fun BotCandidateRow(cand: BotCandidateUi, isTop: Boolean) {
+private fun CompactCandidateRow(cand: BotCandidateUi, isTop: Boolean) {
     val barColor = if (isTop) Color(0xFF38BDF8) else Color(0xFF64748B)
-    val fraction = (cand.probPct / 100f).coerceIn(0.05f, 1f)
+    val fraction = (cand.probPct / 100f).coerceIn(0.06f, 1f)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Text(
             text = actionLabel(cand.action),
             color = if (isTop) Color(0xFF38BDF8) else Color(0xFFCBD5E1),
-            fontSize = if (isTop) 13.sp else 11.sp,
+            fontSize = if (isTop) 11.sp else 10.sp,
             fontWeight = if (isTop) FontWeight.ExtraBold else FontWeight.Medium,
-            modifier = Modifier.width(34.dp)
+            modifier = Modifier.width(26.dp)
         )
         if (cand.tile != null) {
             TileView(
                 tile = cand.tile,
-                width = if (isTop) 24.dp else 20.dp,
-                height = if (isTop) 33.dp else 27.dp
+                width = if (isTop) 21.dp else 18.dp,
+                height = if (isTop) 29.dp else 25.dp
             )
         }
-        Column(modifier = Modifier.weight(1f)) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(5.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(Color(0xFF1E293B))
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
+                    .fillMaxWidth(fraction)
+                    .height(5.dp)
                     .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFF1E293B))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(fraction)
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(barColor)
-                )
-            }
+                    .background(barColor)
+            )
         }
         Text(
             text = "${cand.probPct.roundToInt()}%",
             color = if (isTop) Color.White else Color(0xFF94A3B8),
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontWeight = if (isTop) FontWeight.Bold else FontWeight.Normal,
-            modifier = Modifier.width(34.dp)
+            modifier = Modifier.width(28.dp)
         )
     }
 }

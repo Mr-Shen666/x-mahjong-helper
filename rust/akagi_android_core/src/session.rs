@@ -56,6 +56,8 @@ pub struct OpponentUi {
 pub struct HudPayload {
     pub platform: String,
     pub in_game: bool,
+    pub game_ended: bool,
+    pub decision_seq: u64,
     pub status: String,
     pub frames_seen: u64,
     pub events_seen: u64,
@@ -67,10 +69,16 @@ pub struct HudPayload {
     pub kyotaku: u32,
     pub turn_count: u32,
     pub dora_markers: Vec<String>,
+    pub hand_tiles: Vec<String>,
+    pub drawn_tile: Option<String>,
+    pub available_ops: Vec<String>,
     pub our_score: Option<i32>,
     pub shanten: Option<i8>,
     pub is_furiten: bool,
     pub avg_agari_rate: Option<f64>,
+    pub dama_point: Option<f64>,
+    pub riichi_point: Option<f64>,
+    pub mixed_round_point: Option<f64>,
     pub waits_total: Option<u32>,
     pub waits: Vec<WaitUi>,
     pub best_attack_discard: Option<String>,
@@ -95,6 +103,8 @@ pub struct AkagiSession {
     last_analysis: Option<AnalysisResult>,
     last_candidates: Vec<BotCandidateUi>,
     last_forced: bool,
+    decision_seq: u64,
+    game_ended: bool,
     frames_seen: u64,
     events_seen: u64,
     status: String,
@@ -115,6 +125,8 @@ impl AkagiSession {
             last_analysis: None,
             last_candidates: Vec::new(),
             last_forced: false,
+            decision_seq: 0,
+            game_ended: false,
             frames_seen: 0,
             events_seen: 0,
             status: format!("等待{}对局开始…", platform_label(platform)),
@@ -141,6 +153,7 @@ impl AkagiSession {
             if !cands.is_empty() {
                 self.last_candidates = cands;
                 self.last_forced = forced;
+                self.decision_seq = self.decision_seq.wrapping_add(1);
             }
         }
         self.hud_json()
@@ -169,6 +182,8 @@ impl AkagiSession {
         self.last_analysis = None;
         self.last_candidates.clear();
         self.last_forced = false;
+        self.decision_seq = 0;
+        self.game_ended = false;
         self.frames_seen = 0;
         self.events_seen = 0;
         self.status = format!("等待{}对局开始…", platform_label(self.platform));
@@ -235,17 +250,20 @@ impl AkagiSession {
             }
             self.last_candidates.clear();
             self.last_forced = false;
+            self.game_ended = false;
         }
 
         if matches!(ev, MjaiEvent::EndGame { .. }) {
             self.last_candidates.clear();
             self.last_forced = false;
+            self.game_ended = true;
             self.status = "对局已结束".to_string();
         }
 
         if matches!(ev, MjaiEvent::StartKyoku { .. }) {
             self.last_candidates.clear();
             self.last_forced = false;
+            self.game_ended = false;
         }
 
         // 1. Update GameTracker
@@ -274,6 +292,7 @@ impl AkagiSession {
                             .into_iter()
                             .map(|(act, prob)| bot_action_to_ui(act, prob))
                             .collect();
+                        self.decision_seq = self.decision_seq.wrapping_add(1);
                     }
                     Ok(None) => {
                         if is_own_action(&ev, engine.seat()) {
@@ -317,14 +336,18 @@ impl AkagiSession {
             turn_count,
             dora_markers,
             our_score,
+            hand_tiles,
+            drawn_tile,
         ) = match snap {
             Some(s) => {
-                let score = s
+                let our_player = s
                     .our_seat
-                    .and_then(|seat| s.players.get(seat as usize))
-                    .map(|p| p.score);
+                    .and_then(|seat| s.players.get(seat as usize));
+                let score = our_player.map(|p| p.score);
+                let hand = our_player.map(|p| p.tehai.clone()).unwrap_or_default();
+                let drawn = our_player.and_then(|p| p.drawn_tile.clone());
                 (
-                    !s.is_done,
+                    !s.is_done && !self.game_ended,
                     s.num_players,
                     s.our_seat,
                     s.bakaze.clone(),
@@ -334,14 +357,38 @@ impl AkagiSession {
                     s.turn_count,
                     s.dora_markers.clone(),
                     score,
+                    hand,
+                    drawn,
                 )
             }
-            None => (false, 4, None, "E".into(), 1, 0, 0, 0, Vec::new(), None),
+            None => (
+                false,
+                4,
+                None,
+                "E".into(),
+                1,
+                0,
+                0,
+                0,
+                Vec::new(),
+                None,
+                Vec::new(),
+                None,
+            ),
         };
+
+        let available_ops = self
+            .mortal
+            .as_ref()
+            .map(|m| m.available_ops())
+            .unwrap_or_default();
 
         let mut shanten = None;
         let mut is_furiten = false;
         let mut avg_agari_rate = None;
+        let mut dama_point = None;
+        let mut riichi_point = None;
+        let mut mixed_round_point = None;
         let mut waits_total = None;
         let mut waits = Vec::new();
         let mut best_attack_discard = None;
@@ -358,6 +405,9 @@ impl AkagiSession {
                     if let Some(h13) = &a.hand13 {
                         is_furiten = h13.is_furiten;
                         avg_agari_rate = Some(h13.avg_agari_rate);
+                        dama_point = Some(h13.dama_point);
+                        riichi_point = Some(h13.riichi_point);
+                        mixed_round_point = Some(h13.mixed_round_point);
                         waits_total = Some(h13.waits_total);
                         waits = h13
                             .waits
@@ -387,6 +437,9 @@ impl AkagiSession {
                         if let Some(first) = h14.maintain.first() {
                             is_furiten = first.result.is_furiten;
                             avg_agari_rate = Some(first.result.avg_agari_rate);
+                            dama_point = Some(first.result.dama_point);
+                            riichi_point = Some(first.result.riichi_point);
+                            mixed_round_point = Some(first.result.mixed_round_point);
                             waits_total = Some(first.result.waits_total);
                             waits = first
                                 .result
@@ -439,6 +492,8 @@ impl AkagiSession {
         HudPayload {
             platform: self.platform.subdir().to_string(),
             in_game,
+            game_ended: self.game_ended,
+            decision_seq: self.decision_seq,
             status: self.status.clone(),
             frames_seen: self.frames_seen,
             events_seen: self.events_seen,
@@ -450,10 +505,16 @@ impl AkagiSession {
             kyotaku,
             turn_count,
             dora_markers,
+            hand_tiles,
+            drawn_tile,
+            available_ops,
             our_score,
             shanten,
             is_furiten,
             avg_agari_rate,
+            dama_point,
+            riichi_point,
+            mixed_round_point,
             waits_total,
             waits,
             best_attack_discard,

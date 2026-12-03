@@ -14,6 +14,46 @@ enum class GamePlatform(
     TENHOU("天凤", "tenhou", "https://tenhou.net/4/")
 }
 
+enum class MajsoulRankedRoom(
+    val label: String,
+    val modeId: Int,
+    val players: Int
+) {
+    BRONZE_4E("铜之间 · 四人东", 2, 4),
+    BRONZE_4S("铜之间 · 四人南", 3, 4),
+    SILVER_4E("银之间 · 四人东", 5, 4),
+    SILVER_4S("银之间 · 四人南", 6, 4),
+    GOLD_4E("金之间 · 四人东", 8, 4),
+    GOLD_4S("金之间 · 四人南", 9, 4),
+    JADE_4E("玉之间 · 四人东", 11, 4),
+    JADE_4S("玉之间 · 四人南", 12, 4),
+    THRONE_4E("王座之间 · 四人东", 15, 4),
+    THRONE_4S("王座之间 · 四人南", 16, 4),
+    BRONZE_3E("铜之间 · 三人东", 17, 3),
+    BRONZE_3S("铜之间 · 三人南", 18, 3),
+    SILVER_3E("银之间 · 三人东", 19, 3),
+    SILVER_3S("银之间 · 三人南", 20, 3),
+    GOLD_3E("金之间 · 三人东", 21, 3),
+    GOLD_3S("金之间 · 三人南", 22, 3),
+    JADE_3E("玉之间 · 三人东", 23, 3),
+    JADE_3S("玉之间 · 三人南", 24, 3),
+    THRONE_3E("王座之间 · 三人东", 25, 3),
+    THRONE_3S("王座之间 · 三人南", 26, 3);
+
+    companion object {
+        fun fromModeId(id: Int): MajsoulRankedRoom =
+            entries.firstOrNull { it.modeId == id } ?: GOLD_4S
+    }
+}
+
+data class AutoPlayConfig(
+    val enabled: Boolean = false,
+    val minDelaySec: Float = 0.8f,
+    val maxDelaySec: Float = 2.5f,
+    val autoNextMatch: Boolean = false,
+    val rankedRoom: MajsoulRankedRoom = MajsoulRankedRoom.GOLD_4S
+)
+
 @Serializable
 data class BotCandidateUi(
     val action: String = "",
@@ -52,7 +92,9 @@ data class OpponentUi(
 data class HudPayload(
     val platform: String = "majsoul",
     @SerialName("in_game") val inGame: Boolean = false,
-    val status: String = "等待对局开始…",
+    @SerialName("game_ended") val gameEnded: Boolean = false,
+    @SerialName("decision_seq") val decisionSeq: Long = 0L,
+    val status: String = "待机中",
     @SerialName("frames_seen") val framesSeen: Long = 0,
     @SerialName("events_seen") val eventsSeen: Long = 0,
     @SerialName("num_players") val numPlayers: Int = 4,
@@ -63,10 +105,16 @@ data class HudPayload(
     val kyotaku: Int = 0,
     @SerialName("turn_count") val turnCount: Int = 0,
     @SerialName("dora_markers") val doraMarkers: List<String> = emptyList(),
+    @SerialName("hand_tiles") val handTiles: List<String> = emptyList(),
+    @SerialName("drawn_tile") val drawnTile: String? = null,
+    @SerialName("available_ops") val availableOps: List<String> = emptyList(),
     @SerialName("our_score") val ourScore: Int? = null,
     val shanten: Int? = null,
     @SerialName("is_furiten") val isFuriten: Boolean = false,
     @SerialName("avg_agari_rate") val avgAgariRate: Double? = null,
+    @SerialName("dama_point") val damaPoint: Double? = null,
+    @SerialName("riichi_point") val riichiPoint: Double? = null,
+    @SerialName("mixed_round_point") val mixedRoundPoint: Double? = null,
     @SerialName("waits_total") val waitsTotal: Int? = null,
     val waits: List<WaitUi> = emptyList(),
     @SerialName("best_attack_discard") val bestAttackDiscard: String? = null,

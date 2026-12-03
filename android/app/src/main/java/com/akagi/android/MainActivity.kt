@@ -1,5 +1,6 @@
 package com.akagi.android
 
+import android.content.Context
 import android.os.Bundle
 import android.view.WindowManager
 import android.webkit.WebView
@@ -26,9 +27,12 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.akagi.android.ai.MortalOnnxRunner
+import com.akagi.android.autoplay.MajsoulAutoPlayer
 import com.akagi.android.jni.AkagiCore
+import com.akagi.android.model.AutoPlayConfig
 import com.akagi.android.model.GamePlatform
 import com.akagi.android.model.HudPayload
+import com.akagi.android.model.MajsoulRankedRoom
 import com.akagi.android.ui.AkagiHudOverlay
 import com.akagi.android.ui.PlatformSettingsDialog
 import com.akagi.android.webview.AkagiJsBridge
@@ -47,13 +51,19 @@ class MainActivity : ComponentActivity() {
     private var gameWebView: WebView? = null
     private var mortalRunner: MortalOnnxRunner? = null
     private lateinit var jsBridge: AkagiJsBridge
+    private lateinit var autoPlayer: MajsoulAutoPlayer
 
     private val hudFlow = MutableStateFlow(HudPayload())
     private val loadingFlow = MutableStateFlow(true)
     private val platformFlow = MutableStateFlow(GamePlatform.MAJSOUL_CN)
+    private val autoPlayFlow = MutableStateFlow(AutoPlayConfig())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Restore persisted AutoPlay & ranked room preferences
+        autoPlayFlow.value = loadAutoPlayConfig()
+        autoPlayer = MajsoulAutoPlayer { gameWebView }
 
         // Keep screen on and enter immersive fullscreen landscape mode
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -82,10 +92,7 @@ class MainActivity : ComponentActivity() {
             if (handle == 0L) return@AkagiJsBridge
             val updatedJson = AkagiCore.nativeFeedFrame(handle, direction, bytes)
             if (updatedJson.isNotEmpty()) {
-                try {
-                    hudFlow.value = json.decodeFromString<HudPayload>(updatedJson)
-                } catch (_: Exception) {
-                }
+                publishHudJson(updatedJson)
 
                 // If 4p Mortal v4 has a pending observation, run style_reach_high.onnx
                 val runner = mortalRunner
@@ -96,17 +103,11 @@ class MainActivity : ComponentActivity() {
                         if (va != null) {
                             val afterMortalJson = AkagiCore.nativeSubmitMortalOutput(handle, va)
                             if (afterMortalJson.isNotEmpty()) {
-                                try {
-                                    hudFlow.value = json.decodeFromString<HudPayload>(afterMortalJson)
-                                } catch (_: Exception) {
-                                }
+                                publishHudJson(afterMortalJson)
                             }
                         }
                     }
                 }
-            } else if (hudFlow.value.framesSeen % 20L == 0L) {
-                // Periodically refresh frame counter while waiting in lobby
-                refreshHudSnapshot()
             }
         }
 
@@ -115,6 +116,7 @@ class MainActivity : ComponentActivity() {
                 val hud by hudFlow.collectAsState()
                 val loading by loadingFlow.collectAsState()
                 val platform by platformFlow.collectAsState()
+                val autoPlayCfg by autoPlayFlow.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
                 var hudAlpha by remember { mutableFloatStateOf(0.82f) }
 
@@ -149,7 +151,7 @@ class MainActivity : ComponentActivity() {
 
                     AkagiHudOverlay(
                         hud = hud,
-                        platform = platform,
+                        autoPlayConfig = autoPlayCfg,
                         hudAlpha = hudAlpha,
                         onOpenSettings = { showSettings = true },
                         onReload = { gameWebView?.reload() }
@@ -158,10 +160,12 @@ class MainActivity : ComponentActivity() {
                     if (showSettings) {
                         PlatformSettingsDialog(
                             currentPlatform = platform,
+                            autoPlayConfig = autoPlayCfg,
                             hudAlpha = hudAlpha,
                             coreVersion = coreVersion,
                             onSelectPlatform = { next ->
                                 platformFlow.value = next
+                                autoPlayer.cancelAll()
                                 if (sessionHandle != 0L) {
                                     AkagiCore.nativeSwitchPlatform(sessionHandle, next.bridgeId)
                                     refreshHudSnapshot()
@@ -169,8 +173,16 @@ class MainActivity : ComponentActivity() {
                                 gameWebView?.loadUrl(next.url)
                                 showSettings = false
                             },
+                            onUpdateAutoPlay = { nextCfg ->
+                                autoPlayFlow.value = nextCfg
+                                saveAutoPlayConfig(nextCfg)
+                                if (!nextCfg.enabled) {
+                                    autoPlayer.cancelAll()
+                                }
+                            },
                             onHudAlphaChange = { hudAlpha = it },
                             onResetSession = {
+                                autoPlayer.cancelAll()
                                 if (sessionHandle != 0L) {
                                     AkagiCore.nativeReset(sessionHandle)
                                     refreshHudSnapshot()
@@ -184,20 +196,49 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun publishHudJson(raw: String) {
+        try {
+            val payload = json.decodeFromString<HudPayload>(raw)
+            hudFlow.value = payload
+            autoPlayer.onHudUpdate(payload, autoPlayFlow.value)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun refreshHudSnapshot() {
         val handle = sessionHandle
         if (handle == 0L) return
         val raw = AkagiCore.nativeGetHudJson(handle)
         if (raw.isNotEmpty()) {
-            try {
-                hudFlow.value = json.decodeFromString<HudPayload>(raw)
-            } catch (_: Exception) {
-            }
+            publishHudJson(raw)
         }
+    }
+
+    private fun loadAutoPlayConfig(): AutoPlayConfig {
+        val prefs = getSharedPreferences("akagi_prefs", Context.MODE_PRIVATE)
+        return AutoPlayConfig(
+            enabled = prefs.getBoolean("autoplay_enabled", false),
+            minDelaySec = prefs.getFloat("autoplay_min_sec", 0.8f),
+            maxDelaySec = prefs.getFloat("autoplay_max_sec", 2.5f),
+            autoNextMatch = prefs.getBoolean("auto_next_match", false),
+            rankedRoom = MajsoulRankedRoom.fromModeId(prefs.getInt("ranked_mode_id", 9))
+        )
+    }
+
+    private fun saveAutoPlayConfig(cfg: AutoPlayConfig) {
+        getSharedPreferences("akagi_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("autoplay_enabled", cfg.enabled)
+            .putFloat("autoplay_min_sec", cfg.minDelaySec)
+            .putFloat("autoplay_max_sec", cfg.maxDelaySec)
+            .putBoolean("auto_next_match", cfg.autoNextMatch)
+            .putInt("ranked_mode_id", cfg.rankedRoom.modeId)
+            .apply()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        autoPlayer.cancelAll()
         jsBridge.shutdown()
         mortalRunner?.close()
         mortalRunner = null

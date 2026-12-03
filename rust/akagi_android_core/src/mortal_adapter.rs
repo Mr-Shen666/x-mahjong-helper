@@ -76,6 +76,43 @@ impl MortalAdapter {
         self.pending_obs.take()
     }
 
+    /// Returns the Majsoul action button names currently offered to our seat.
+    pub fn available_ops(&self) -> Vec<String> {
+        let c = self.state.last_cans();
+        let mut ops = Vec::new();
+        if c.can_pass() {
+            ops.push("pass".into());
+        }
+        if c.can_chi() {
+            ops.push("chi".into());
+        }
+        if c.can_pon {
+            ops.push("pon".into());
+        }
+        if c.can_ankan {
+            ops.push("ankan".into());
+        }
+        if c.can_daiminkan {
+            ops.push("daiminkan".into());
+        }
+        if c.can_kakan {
+            ops.push("kakan".into());
+        }
+        if c.can_riichi {
+            ops.push("reach".into());
+        }
+        if c.can_tsumo_agari {
+            ops.push("zimo".into());
+        }
+        if c.can_ron_agari {
+            ops.push("ron".into());
+        }
+        if c.can_ryukyoku {
+            ops.push("kyushu".into());
+        }
+        ops
+    }
+
     /// Decode Mortal v4 ONNX output (`va`: 47 floats = `[V, A_0..A_45]`) using the
     /// legal action mask from the latest decision point, returning top-3 candidates.
     pub fn decode_va(&self, va: &[f32]) -> (Vec<BotCandidateUi>, bool) {
