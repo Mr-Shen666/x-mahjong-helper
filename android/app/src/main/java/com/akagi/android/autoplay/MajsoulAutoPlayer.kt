@@ -20,12 +20,15 @@ class MajsoulAutoPlayer(
     private val webViewProvider: () -> WebView?
 ) {
     private val handler = Handler(Looper.getMainLooper())
+    @Volatile private var latestDecisionSeq: Long = 0L
     private var lastActedSeq: Long = -1L
     private var wasGameEnded: Boolean = false
     private var pendingMoveRunnable: Runnable? = null
     private var pendingRequeueRunnables = mutableListOf<Runnable>()
 
     fun onHudUpdate(hud: HudPayload, config: AutoPlayConfig) {
+        latestDecisionSeq = hud.decisionSeq
+
         // 1. Handle Auto-Next-Match when a game transitions into ended state
         if (hud.gameEnded && !wasGameEnded) {
             wasGameEnded = true
@@ -64,6 +67,8 @@ class MajsoulAutoPlayer(
 
         val snapshotHud = hud
         val runnable = Runnable {
+            // Abort if a newer decision already arrived (prevents stale misclicks)
+            if (latestDecisionSeq != snapshotHud.decisionSeq) return@Runnable
             executeDecision(snapshotHud, top)
         }
         pendingMoveRunnable = runnable
@@ -77,7 +82,11 @@ class MajsoulAutoPlayer(
                 val pt = resolveDiscardCoord(hud, cand) ?: return
                 // Tap twice (130ms apart) so both single-click and double-click Majsoul settings work
                 tapNormalized(wv, pt.first, pt.second)
-                handler.postDelayed({ tapNormalized(wv, pt.first, pt.second) }, 130L)
+                handler.postDelayed({
+                    if (latestDecisionSeq == hud.decisionSeq) {
+                        tapNormalized(wv, pt.first, pt.second)
+                    }
+                }, 130L)
             }
             "hora" -> {
                 val op = if (hud.availableOps.contains("zimo")) "zimo" else "ron"
@@ -89,29 +98,47 @@ class MajsoulAutoPlayer(
         }
     }
 
+    /**
+     * `hud.handTiles` is the exact Majsoul-sorted closed hand WITHOUT `drawnTile`
+     * (length 13, 10, 7, 4, or 1). When a drawn tile exists, it sits at
+     * `TILES[closed.size] + TSUMO_SPACE` to the right of the closed hand.
+     */
     private fun resolveDiscardCoord(
         hud: HudPayload,
         cand: BotCandidateUi
     ): Pair<Double, Double>? {
         val targetTile = cand.tile ?: return null
-        val hand = hud.handTiles
-        if (hand.isEmpty()) return null
+        val closed = hud.handTiles
 
-        // If tsumogiri or matches the drawn tile, click the rightmost tsumo slot
-        if (cand.tsumogiri || (hud.drawnTile != null && hud.drawnTile == targetTile)) {
-            val idx = (hand.size - 1).coerceIn(0, TILES.lastIndex)
-            val base = TILES[idx]
+        // Case 1: Tsumogiri (discarding the just-drawn tile on the far right)
+        if (cand.tsumogiri && hud.drawnTile != null) {
+            val slot = closed.size.coerceIn(0, TILES.lastIndex)
+            val base = TILES[slot]
             return Pair(base.first + TSUMO_SPACE, base.second)
         }
 
-        // Otherwise locate tile in the sorted closed hand
-        val foundIdx = hand.indexOfFirst { it == targetTile }
-            .takeIf { it >= 0 }
-            ?: hand.indexOfFirst { stripAka(it) == stripAka(targetTile) }
-        if (foundIdx < 0) return null
+        // Case 2: Exact match in sorted closed hand (e.g. "5mr" vs "5m")
+        val exactIdx = closed.indexOfFirst { it == targetTile }
+        if (exactIdx >= 0) {
+            return TILES[exactIdx.coerceIn(0, TILES.lastIndex)]
+        }
 
-        val clamped = foundIdx.coerceIn(0, TILES.lastIndex)
-        return TILES[clamped]
+        // Case 3: Matches the drawn tile
+        if (hud.drawnTile != null &&
+            (hud.drawnTile == targetTile || stripAka(hud.drawnTile) == stripAka(targetTile))
+        ) {
+            val slot = closed.size.coerceIn(0, TILES.lastIndex)
+            val base = TILES[slot]
+            return Pair(base.first + TSUMO_SPACE, base.second)
+        }
+
+        // Case 4: Fallback match ignoring red-5 distinction in closed hand
+        val fallbackIdx = closed.indexOfFirst { stripAka(it) == stripAka(targetTile) }
+        if (fallbackIdx >= 0) {
+            return TILES[fallbackIdx.coerceIn(0, TILES.lastIndex)]
+        }
+
+        return null
     }
 
     private fun clickActionButton(

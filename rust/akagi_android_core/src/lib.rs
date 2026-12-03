@@ -123,13 +123,14 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeReset(
     }));
 }
 
-/// direction: 0 = Up (client -> server), 1 = Down (server -> client)
+/// ws_id: unique WebSocket connection id; direction: 0 = Up, 1 = Down
 /// Returns updated HUD JSON if state changed, otherwise empty string.
 #[no_mangle]
 pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeFeedFrame(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
+    ws_id: jint,
     direction: jint,
     data: JByteArray,
 ) -> jstring {
@@ -148,7 +149,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeFeedFrame(
         };
         let ptr = unsafe { &*(handle as *const SessionBox) };
         if let Ok(mut guard) = ptr.lock() {
-            if guard.feed_frame(dir, &bytes) {
+            if guard.feed_frame(ws_id.max(0) as u32, dir, &bytes) {
                 return guard.hud_json();
             }
         }

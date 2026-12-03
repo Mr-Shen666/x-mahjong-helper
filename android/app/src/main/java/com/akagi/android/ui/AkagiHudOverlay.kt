@@ -258,77 +258,59 @@ fun AkagiHudOverlay(
                     }
                 }
 
-                // Expected Points (预计点数)
-                val dama = hud.damaPoint?.roundToInt() ?: 0
-                val riichi = hud.riichiPoint?.roundToInt() ?: 0
-                val expected = hud.mixedRoundPoint?.roundToInt()
-                if (dama > 0 || riichi > 0 || expected != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "预计点数",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (dama > 0) {
-                                Text(
-                                    text = "默 $dama",
-                                    color = Color(0xFFE2E8F0),
-                                    fontSize = 10.sp
-                                )
-                            }
-                            if (riichi > 0) {
-                                Text(
-                                    text = "立 $riichi",
-                                    color = Color(0xFFFDE047),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            if (expected != null && (dama == 0 && riichi == 0 || expected != 0)) {
-                                val sign = if (expected > 0) "+" else ""
-                                Text(
-                                    text = "期望 $sign$expected",
-                                    color = if (expected >= 0) Color(0xFF4ADE80) else Color(0xFFF87171),
-                                    fontSize = 10.sp
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Live Opponents Tenpai Rate (实时听牌率)
+                // Other 3 Opponents: Live Tenpai Rate + Estimated Winning Points (其他三家实时听牌率与胡牌预计点数)
                 if (hud.opponents.isNotEmpty()) {
                     HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "实时听牌率",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            hud.opponents.forEach { opp ->
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = "座${opp.seat}",
-                                        color = Color(0xFF94A3B8),
-                                        fontSize = 9.sp
-                                    )
-                                    Text(
-                                        text = if (opp.isRiichi) "立直" else "${opp.tenpaiRate.roundToInt()}%",
-                                        color = if (opp.isRiichi) Color(0xFFF87171) else Color(0xFF38BDF8),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                            Text(
+                                text = "他家",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "听牌率",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "预计胡牌点数",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        hud.opponents.forEach { opp ->
+                            val seatName = opp.relativeSeat.ifEmpty { "座${opp.seat}" }
+                            val ptText = if (opp.expectedPoint > 0) "约${opp.expectedPoint}" else "-"
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = seatName,
+                                    color = Color(0xFFE2E8F0),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = if (opp.isRiichi) "立直" else "${opp.tenpaiRate.roundToInt()}%",
+                                    color = if (opp.isRiichi) Color(0xFFF87171) else Color(0xFF38BDF8),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = ptText,
+                                    color = if (opp.isRiichi) Color(0xFFFDE047) else Color(0xFFCBD5E1),
+                                    fontSize = 10.sp,
+                                    fontWeight = if (opp.isRiichi) FontWeight.Bold else FontWeight.Normal
+                                )
                             }
                         }
                     }

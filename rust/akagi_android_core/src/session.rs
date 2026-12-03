@@ -1,4 +1,5 @@
 use crate::analysis::{
+    data::point::{open_ron_point_with_dora, RON_POINT_DAMA, RON_POINT_RIICHI},
     result::{AnalysisResult, HandState},
     snapshot_adapter::to_player_info,
 };
@@ -9,6 +10,7 @@ use crate::mortal_adapter::MortalAdapter;
 use crate::schema::MjaiEvent;
 use native_bot::engine::{BotAction, Engine};
 use serde::Serialize;
+use std::collections::HashMap;
 use tracing::{debug, info, warn};
 
 /// Serialized AI action recommendation shown in the Android HUD.
@@ -46,9 +48,12 @@ pub struct DiscardOptionUi {
 #[derive(Debug, Clone, Serialize)]
 pub struct OpponentUi {
     pub seat: u8,
+    pub relative_seat: String,
     pub score: i32,
     pub is_riichi: bool,
     pub tenpai_rate: f64,
+    /// Estimated winning (ron/tsumo) point for this opponent.
+    pub expected_point: i32,
 }
 
 /// Complete HUD snapshot returned to Android Kotlin as JSON.
@@ -93,7 +98,9 @@ pub struct HudPayload {
 
 pub struct AkagiSession {
     platform: Platform,
-    bridge: Box<dyn Bridge>,
+    /// Independent protocol bridge per WebSocket flow id (prevents Lobby WS and Game WS
+    /// message ids from colliding in MajsoulBridge).
+    bridges: HashMap<u32, Box<dyn Bridge>>,
     tracker: GameTracker,
     bot: Option<Engine>,
     mortal: Option<MortalAdapter>,
@@ -112,10 +119,9 @@ pub struct AkagiSession {
 
 impl AkagiSession {
     pub fn new(platform: Platform) -> Self {
-        let bridge = Self::make_bridge(platform);
         Self {
             platform,
-            bridge,
+            bridges: HashMap::new(),
             tracker: GameTracker::new(),
             bot: None,
             mortal: None,
@@ -174,7 +180,7 @@ impl AkagiSession {
     }
 
     pub fn reset(&mut self) {
-        self.bridge = Self::make_bridge(self.platform);
+        self.bridges.clear();
         self.tracker = GameTracker::new();
         self.bot = None;
         self.mortal = None;
@@ -189,11 +195,16 @@ impl AkagiSession {
         self.status = format!("等待{}对局开始…", platform_label(self.platform));
     }
 
-    /// Feed a raw WebSocket frame captured from the Android WebView.
+    /// Feed a raw WebSocket frame captured from the Android WebView for a specific WebSocket `ws_id`.
     /// Returns `true` if the HUD state changed and the UI should re-render.
-    pub fn feed_frame(&mut self, direction: Direction, data: &[u8]) -> bool {
+    pub fn feed_frame(&mut self, ws_id: u32, direction: Direction, data: &[u8]) -> bool {
         self.frames_seen += 1;
-        let parsed = self.bridge.parse(direction, data);
+        let platform = self.platform;
+        let bridge = self
+            .bridges
+            .entry(ws_id)
+            .or_insert_with(|| Self::make_bridge(platform));
+        let parsed = bridge.parse(direction, data);
         if parsed.events.is_empty() {
             return false;
         }
@@ -344,8 +355,17 @@ impl AkagiSession {
                     .our_seat
                     .and_then(|seat| s.players.get(seat as usize));
                 let score = our_player.map(|p| p.score);
-                let hand = our_player.map(|p| p.tehai.clone()).unwrap_or_default();
                 let drawn = our_player.and_then(|p| p.drawn_tile.clone());
+                let mut hand = our_player.map(|p| p.tehai.clone()).unwrap_or_default();
+                // Separate drawn tile from closed hand and sort closed hand in exact Majsoul UI order
+                if let Some(ref d) = drawn {
+                    if hand.len() % 3 == 2 {
+                        if let Some(pos) = hand.iter().rposition(|t| t == d) {
+                            hand.remove(pos);
+                        }
+                    }
+                }
+                hand.sort_by_key(|t| majsoul_tile_sort_key(t));
                 (
                     !s.is_done && !self.game_ended,
                     s.num_players,
@@ -457,21 +477,21 @@ impl AkagiSession {
             }
         }
 
-        let opponents = match (snap, analysis) {
+        let mut opponents = match (snap, analysis) {
             (Some(s), Some(a)) => a
                 .opponents
                 .iter()
                 .map(|opp| {
-                    let score = s
-                        .players
-                        .get(opp.seat as usize)
-                        .map(|p| p.score)
-                        .unwrap_or(25000);
+                    let p = s.players.get(opp.seat as usize);
+                    let score = p.map(|pl| pl.score).unwrap_or(25000);
+                    let expected_point = estimate_opponent_point(s, opp.seat, opp.is_riichi);
                     OpponentUi {
                         seat: opp.seat,
+                        relative_seat: relative_seat_label(s.our_seat, opp.seat, s.num_players),
                         score,
                         is_riichi: opp.is_riichi,
                         tenpai_rate: opp.tenpai_rate,
+                        expected_point,
                     }
                 })
                 .collect(),
@@ -481,13 +501,19 @@ impl AkagiSession {
                 .filter(|p| Some(p.seat) != s.our_seat)
                 .map(|p| OpponentUi {
                     seat: p.seat,
+                    relative_seat: relative_seat_label(s.our_seat, p.seat, s.num_players),
                     score: p.score,
                     is_riichi: p.riichi_declared,
                     tenpai_rate: 0.0,
+                    expected_point: estimate_opponent_point(s, p.seat, p.riichi_declared),
                 })
                 .collect(),
             _ => Vec::new(),
         };
+        if let Some(our) = our_seat {
+            let np = num_players.max(3);
+            opponents.sort_by_key(|o| (o.seat + np - our) % np);
+        }
 
         HudPayload {
             platform: self.platform.subdir().to_string(),
@@ -635,4 +661,125 @@ fn bot_action_to_ui(act: BotAction, prob: f32) -> BotCandidateUi {
             tsumogiri: false,
         },
     }
+}
+
+/// Sort key matching Mahjong Soul's exact hand tile display order:
+/// 1m..4m, 5mr, 5m, 6m..9m, 1p..4p, 5pr, 5p, 6p..9p, 1s..4s, 5sr, 5s, 6s..9s, E, S, W, N, P, F, C.
+fn majsoul_tile_sort_key(tile: &str) -> u16 {
+    let is_red = tile.ends_with('r');
+    let base = if is_red { &tile[..tile.len() - 1] } else { tile };
+    let idx: u16 = match base {
+        "E" => 27,
+        "S" => 28,
+        "W" => 29,
+        "N" => 30,
+        "P" => 31,
+        "F" => 32,
+        "C" => 33,
+        s if s.len() == 2 => {
+            let b = s.as_bytes();
+            let num = (b[0].saturating_sub(b'1')) as u16;
+            let suit_base = match b[1] {
+                b'm' => 0,
+                b'p' => 9,
+                b's' => 18,
+                _ => 40,
+            };
+            suit_base + num
+        }
+        _ => 99,
+    };
+    // Red 5 sits right before normal 5 in Majsoul hand sorting
+    idx * 2 + if is_red { 0 } else { 1 }
+}
+
+fn relative_seat_label(our_seat: Option<u8>, seat: u8, num_players: u8) -> String {
+    let Some(our) = our_seat else {
+        return format!("座{seat}");
+    };
+    let np = num_players.max(3);
+    let rel = (seat + np - our) % np;
+    if np == 3 {
+        match rel {
+            1 => "下家".into(),
+            2 => "上家".into(),
+            _ => format!("座{seat}"),
+        }
+    } else {
+        match rel {
+            1 => "下家".into(),
+            2 => "对家".into(),
+            3 => "上家".into(),
+            _ => format!("座{seat}"),
+        }
+    }
+}
+
+/// Estimate an opponent's expected winning point based on riichi, melds, visible dora,
+/// dealer (oya) status, and honba.
+fn estimate_opponent_point(snap: &GameStateSnapshot, seat: u8, is_riichi: bool) -> i32 {
+    let Some(p) = snap.players.get(seat as usize) else {
+        return 5200;
+    };
+
+    // Count visible dora in opponent's melds & kita
+    let dora_tiles: Vec<String> = snap
+        .dora_markers
+        .iter()
+        .filter_map(|m| next_dora_tile(m))
+        .collect();
+    let mut visible_dora: u32 = 0;
+    for meld in &p.melds {
+        for t in &meld.tiles {
+            if t.ends_with('r') {
+                visible_dora += 1;
+            }
+            let norm = t.strip_suffix('r').unwrap_or(t);
+            visible_dora += dora_tiles.iter().filter(|d| d.as_str() == norm).count() as u32;
+        }
+    }
+    visible_dora += p.kita_tiles.len() as u32;
+
+    let mut base = if is_riichi {
+        let mut pt = RON_POINT_RIICHI;
+        if p.double_riichi {
+            pt *= 1.35;
+        }
+        if visible_dora > 0 {
+            pt *= 1.3_f64.powi(visible_dora.min(4) as i32);
+        }
+        pt
+    } else if !p.melds.is_empty() {
+        open_ron_point_with_dora(visible_dora)
+    } else {
+        RON_POINT_DAMA
+    };
+
+    if seat == snap.oya {
+        base *= 1.5;
+    }
+
+    // Cap at sanbaiman-level realistic estimate and add honba bonus
+    let cap = if seat == snap.oya { 36000.0 } else { 24000.0 };
+    let total = base.min(cap) + (snap.honba as f64) * 300.0;
+    ((total / 100.0).round() as i32) * 100
+}
+
+fn next_dora_tile(indicator: &str) -> Option<String> {
+    let base = indicator.strip_suffix('r').unwrap_or(indicator);
+    Some(match base {
+        "E" => "S".into(),
+        "S" => "W".into(),
+        "W" => "N".into(),
+        "N" => "E".into(),
+        "P" => "F".into(),
+        "F" => "C".into(),
+        "C" => "P".into(),
+        s if s.len() == 2 => {
+            let b = s.as_bytes();
+            let next_num = if b[0] == b'9' { b'1' } else { b[0] + 1 };
+            format!("{}{}", next_num as char, b[1] as char)
+        }
+        _ => return None,
+    })
 }

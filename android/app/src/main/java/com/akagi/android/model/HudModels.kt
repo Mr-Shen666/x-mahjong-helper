@@ -83,9 +83,11 @@ data class DiscardOptionUi(
 @Serializable
 data class OpponentUi(
     val seat: Int = 0,
+    @SerialName("relative_seat") val relativeSeat: String = "",
     val score: Int = 25000,
     @SerialName("is_riichi") val isRiichi: Boolean = false,
-    @SerialName("tenpai_rate") val tenpaiRate: Double = 0.0
+    @SerialName("tenpai_rate") val tenpaiRate: Double = 0.0,
+    @SerialName("expected_point") val expectedPoint: Int = 0
 )
 
 @Serializable

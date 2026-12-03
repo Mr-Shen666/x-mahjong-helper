@@ -1,69 +1,47 @@
 package com.akagi.android.ui
 
+import android.content.Context
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.concurrent.ConcurrentHashMap
 
-private data class TileVisual(
-    val top: String,
-    val bottom: String,
-    val color: Color,
-    val isRed: Boolean = false
-)
+private object TileBitmapCache {
+    private val cache = ConcurrentHashMap<String, ImageBitmap>()
 
-private fun parseTileVisual(mjai: String): TileVisual {
-    val isRed = mjai.endsWith("r")
-    val base = if (isRed) mjai.dropLast(1) else mjai
-    return when (base) {
-        "E" -> TileVisual("東", "", Color(0xFF1E293B))
-        "S" -> TileVisual("南", "", Color(0xFF1E293B))
-        "W" -> TileVisual("西", "", Color(0xFF1E293B))
-        "N" -> TileVisual("北", "", Color(0xFF1E293B))
-        "P" -> TileVisual("白", "", Color(0xFF475569))
-        "F" -> TileVisual("發", "", Color(0xFF15803D))
-        "C" -> TileVisual("中", "", Color(0xFFDC2626))
-        else -> {
-            if (base.length == 2) {
-                val num = base[0].toString()
-                when (base[1]) {
-                    'm' -> TileVisual(
-                        num,
-                        "萬",
-                        if (isRed) Color(0xFFEF4444) else Color(0xFFB91C1C),
-                        isRed
-                    )
-                    'p' -> TileVisual(
-                        num,
-                        "筒",
-                        if (isRed) Color(0xFFEF4444) else Color(0xFF1D4ED8),
-                        isRed
-                    )
-                    's' -> TileVisual(
-                        num,
-                        "索",
-                        if (isRed) Color(0xFFEF4444) else Color(0xFF15803D),
-                        isRed
-                    )
-                    else -> TileVisual(mjai, "", Color(0xFF1E293B))
-                }
-            } else {
-                TileVisual(mjai, "", Color(0xFF1E293B))
+    fun get(context: Context, mjai: String): ImageBitmap? {
+        cache[mjai]?.let { return it }
+        return runCatching {
+            context.assets.open("tiles/$mjai.png").use { stream ->
+                BitmapFactory.decodeStream(stream)?.asImageBitmap()
             }
+        }.getOrNull()?.also { bmp ->
+            cache[mjai] = bmp
         }
     }
 }
@@ -92,6 +70,10 @@ fun tileDisplayName(mjai: String): String {
     }
 }
 
+/**
+ * Renders a Mahjong tile in authentic Mahjong Soul 3D style:
+ * golden-amber tile backing edge + ivory porcelain face + real Riichi Mahjong tile art.
+ */
 @Composable
 fun TileView(
     tile: String,
@@ -99,45 +81,68 @@ fun TileView(
     width: Dp = 26.dp,
     height: Dp = 36.dp
 ) {
-    val v = parseTileVisual(tile)
-    val shape = RoundedCornerShape(4.dp)
-    val bg = if (v.isRed) Color(0xFFFFF1F2) else Color(0xFFFAF8F2)
-    val border = if (v.isRed) Color(0xFFEF4444) else Color(0xFFCBD5E1)
+    val context = LocalContext.current
+    val bitmap = remember(tile) { TileBitmapCache.get(context, tile) }
+    val isRed = tile.endsWith("r")
+    val outerShape = RoundedCornerShape(4.dp)
+    val faceShape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp, bottomStart = 3.dp, bottomEnd = 3.dp)
 
+    // Mahjong Soul golden-amber tile back rim
     Box(
         modifier = modifier
             .width(width)
             .height(height)
-            .clip(shape)
-            .background(bg)
-            .border(1.dp, border, shape)
-            .padding(vertical = 1.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        if (v.bottom.isEmpty()) {
-            Text(
-                text = v.top,
-                color = v.color,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 14.sp
+            .clip(outerShape)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFFF5B742),
+                        Color(0xFFD98218)
+                    )
+                )
             )
-        } else {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = v.top,
-                    color = v.color,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    lineHeight = 12.sp
+            .border(
+                width = if (isRed) 1.dp else 0.7.dp,
+                color = if (isRed) Color(0xFFEF4444) else Color(0xFF8A520B),
+                shape = outerShape
+            )
+            .padding(top = 2.dp, start = 0.5.dp, end = 0.5.dp, bottom = 0.8.dp)
+    ) {
+        // Ivory-white porcelain tile face
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(faceShape)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFFFFFEFA),
+                            Color(0xFFF2EFE6)
+                        )
+                    )
                 )
-                Text(
-                    text = v.bottom,
-                    color = v.color,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = 10.sp
+                .padding(1.5.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = tileDisplayName(tile),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
                 )
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = tileDisplayName(tile),
+                        color = if (isRed) Color(0xFFDC2626) else Color(0xFF1E293B),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }

@@ -99,10 +99,10 @@ class MainActivity : ComponentActivity() {
         val coreVersion = AkagiCore.nativeGetVersion()
         sessionHandle = AkagiCore.nativeCreateSession(platformFlow.value.bridgeId)
 
-        jsBridge = AkagiJsBridge { direction, bytes ->
+        jsBridge = AkagiJsBridge { wsId, direction, bytes ->
             val handle = sessionHandle
             if (handle == 0L) return@AkagiJsBridge
-            val updatedJson = AkagiCore.nativeFeedFrame(handle, direction, bytes)
+            val updatedJson = AkagiCore.nativeFeedFrame(handle, wsId, direction, bytes)
             if (updatedJson.isNotEmpty()) {
                 publishHudJson(updatedJson)
 
