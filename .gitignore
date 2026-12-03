@@ -13,3 +13,5 @@ android/app/src/main/assets/*.onnx
 *.pth
 *.iml
 .DS_Store
+__pycache__/
+*.pyc

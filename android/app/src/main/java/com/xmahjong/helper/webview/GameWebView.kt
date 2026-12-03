@@ -1,4 +1,4 @@
-package com.akagi.android.webview
+package com.xmahjong.helper.webview
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -20,7 +20,7 @@ import android.webkit.WebViewClient
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.akagi.android.model.GamePlatform
+import com.xmahjong.helper.model.GamePlatform
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -30,11 +30,11 @@ import java.util.concurrent.Semaphore
  * Receives intercepted WebSocket frames from `ws_hook.js` and dispatches them
  * sequentially onto a dedicated worker thread so WebView rendering stays 60fps.
  */
-class AkagiJsBridge(
+class HelperJsBridge(
     private val onFrame: (wsId: Int, direction: Int, bytes: ByteArray) -> Unit
 ) {
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "AkagiCoreWorker").apply { isDaemon = true }
+        Thread(r, "XMahjongCoreWorker").apply { isDaemon = true }
     }
 
     private val frameSlots = Semaphore(24)
@@ -110,7 +110,7 @@ sealed interface GamePageState {
 @SuppressLint("SetJavaScriptEnabled")
 fun createConfiguredGameWebView(
     context: Context,
-    jsBridge: AkagiJsBridge,
+    jsBridge: HelperJsBridge,
     onPageStateChanged: (GamePageState) -> Unit
 ): WebView {
     val hookScript = context.assets.open("ws_hook.js").bufferedReader().use { it.readText() }
@@ -150,7 +150,7 @@ fun createConfiguredGameWebView(
         }
 
         if (supportsBridge) {
-            WebViewCompat.addWebMessageListener(this, "AkagiBridge", gameOrigins) {
+            WebViewCompat.addWebMessageListener(this, "XMahjongBridge", gameOrigins) {
                     _, message, _, isMainFrame, _ ->
                 if (isMainFrame && message.type == WebMessageCompat.TYPE_STRING) {
                     message.data?.let(jsBridge::acceptMessage)
@@ -197,7 +197,7 @@ fun createConfiguredGameWebView(
             rendererGone: Boolean = false
         ) {
             val report = buildString {
-                appendLine("Akagi 启动诊断")
+                appendLine("X麻将助手 启动诊断")
                 appendLine("设备 ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}")
                 appendLine("WebView ${webViewVersion ?: "unknown"} · 硬件加速 $isHardwareAccelerated")
                 appendLine("服务器 ${url?.let { Uri.parse(it).host } ?: "unknown"}")
@@ -350,12 +350,12 @@ private const val CANVAS_WATCHDOG_MS = 35_000L
 
 private const val OBSERVE_GAME_STARTUP = """
     (() => {
-        if (window.__akagiStartupObserved) return;
-        window.__akagiStartupObserved = { worker: 'none', workerReady: false };
+        if (window.__xmhStartupObserved) return;
+        window.__xmhStartupObserved = { worker: 'none', workerReady: false };
         if ('serviceWorker' in navigator) {
-            window.__akagiStartupObserved.worker = 'supported';
+            window.__xmhStartupObserved.worker = 'supported';
             navigator.serviceWorker.ready.then(() => {
-                window.__akagiStartupObserved.workerReady = true;
+                window.__xmhStartupObserved.workerReady = true;
             }).catch(() => {});
         }
     })()
@@ -388,7 +388,7 @@ private const val READ_GAME_STARTUP = """
             ? ' · 内部=' + canvas.width + '×' + canvas.height +
                 ' · 页面=' + Math.round(bounds.width) + '×' + Math.round(bounds.height)
             : '';
-        const layout = window.__akagiCanvasLayout || 'not-installed';
+        const layout = window.__xmhCanvasLayout || 'not-installed';
         const summary = [
             'Unity=' + !!window.unityInstance + ' · 画布=' + surface + surfaceSize,
             '视口 ' + window.innerWidth + '×' + window.innerHeight + ' · 布局 ' + layout,

@@ -1,9 +1,9 @@
 (function () {
-  const bridge = window.AkagiBridge;
+  const bridge = window.XMahjongBridge;
   const NativeWebSocket = window.WebSocket;
-  if (window !== window.top || window.__AKAGI_WS_HOOKED__ ||
+  if (window !== window.top || window.__XMH_WS_HOOKED__ ||
       !bridge || typeof bridge.postMessage !== 'function' || !NativeWebSocket) return;
-  window.__AKAGI_WS_HOOKED__ = true;
+  window.__XMH_WS_HOOKED__ = true;
 
   const maxFrameBytes = 2 * 1024 * 1024;
   let pendingBlobs = 0;
@@ -77,7 +77,7 @@
   }
 
   // Helper exposed to Android AutoPlayer for Unity WebGL Lobby matchGame injection
-  window.__akagiLobbyInfo = function (preferredWsId) {
+  window.__xmhLobbyInfo = function (preferredWsId) {
     let entry = preferredWsId && wsRegistry[preferredWsId];
     if (!entry || entry.ws.readyState !== NativeWebSocket.OPEN) {
       const ids = Object.keys(wsRegistry);
@@ -98,7 +98,7 @@
     return JSON.stringify({ ok: true, wsId: entry.wsId, nextMsgId, ver });
   };
 
-  window.__akagiSendBinary = function (wsId, b64) {
+  window.__xmhSendBinary = function (wsId, b64) {
     const entry = wsRegistry[wsId];
     if (!entry || entry.ws.readyState !== NativeWebSocket.OPEN) return 'ws_closed';
     try {

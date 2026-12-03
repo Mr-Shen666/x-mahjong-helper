@@ -1,4 +1,4 @@
-name: Build Akagi Android APK (Mortal style_reach_high)
+name: Build X麻将助手 Android APK
 
 on:
   push:
@@ -69,7 +69,7 @@ jobs:
             -t arm64-v8a \
             -t armeabi-v7a \
             -o ../android/app/src/main/jniLibs \
-            build --release -p akagi_android_core
+            build --release -p xmahjong_core
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -83,6 +83,6 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: akagi-android-style-reach-high-apk
+          name: x-mahjong-helper-apk
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error

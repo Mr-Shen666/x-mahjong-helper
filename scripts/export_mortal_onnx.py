@@ -162,7 +162,7 @@ def download_if_needed(url: str, dest: str) -> None:
         return
     os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
     print(f"Downloading {url} -> {dest} ...")
-    req = urllib.request.Request(url, headers={"User-Agent": "AkagiAndroidBuilder/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "XMahjongHelperBuilder/1.0"})
     with urllib.request.urlopen(req, timeout=300) as resp, open(dest, "wb") as f:
         while True:
             chunk = resp.read(1024 * 1024)

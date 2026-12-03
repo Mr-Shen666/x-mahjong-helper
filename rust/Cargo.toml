@@ -2,7 +2,7 @@
 members = [
     "native_bot",
     "mortal_obs",
-    "akagi_android_core",
+    "xmahjong_core",
 ]
 resolver = "2"
 

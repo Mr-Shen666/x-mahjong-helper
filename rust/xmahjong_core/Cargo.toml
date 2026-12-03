@@ -1,12 +1,12 @@
 [package]
-name = "akagi_android_core"
-version = "0.1.0"
+name = "xmahjong_core"
+version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Android JNI core library for Akagi (Majsoul/Tenhou protocol bridges, live game analysis, and embedded native_bot CNN inference)."
+description = "Android JNI core library for X麻将助手 (Majsoul/Tenhou protocol bridges, live game analysis, and embedded AI inference)."
 
 [lib]
-name = "akagi_core"
+name = "xmahjong_core"
 crate-type = ["cdylib", "rlib"]
 
 [build-dependencies]

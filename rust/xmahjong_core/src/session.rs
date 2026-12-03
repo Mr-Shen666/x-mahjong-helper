@@ -107,7 +107,7 @@ pub struct HudPayload {
     pub opponents: Vec<OpponentUi>,
 }
 
-pub struct AkagiSession {
+pub struct HelperSession {
     platform: Platform,
     /// Independent protocol bridge per WebSocket flow id (prevents Lobby WS and Game WS
     /// message ids from colliding in MajsoulBridge).
@@ -131,7 +131,7 @@ pub struct AkagiSession {
     status: String,
 }
 
-impl AkagiSession {
+impl HelperSession {
     pub fn new(platform: Platform) -> Self {
         Self {
             platform,
@@ -160,7 +160,7 @@ impl AkagiSession {
         self.mortal_enabled = enabled;
         if !enabled {
             self.mortal = None;
-            self.model_name = "akagi-native".to_string();
+            self.model_name = "xmh-native".to_string();
         } else {
             self.model_name = "style_reach_high".to_string();
         }
@@ -298,7 +298,7 @@ fn annotate_call_options(wire_ops: &[WireOp], cands: &mut [BotCandidateUi]) {
     }
 }
 
-impl AkagiSession {
+impl HelperSession {
 
     fn make_bridge(platform: Platform) -> Box<dyn Bridge> {
         match platform {
@@ -445,12 +445,12 @@ impl AkagiSession {
                     self.mortal = None;
                     match native_bot::defaults::engine(np, seat) {
                         Ok(engine) => {
-                            info!("Akagi native_bot initialized: {np}p seat={seat}");
+                            info!("XMahjong native_bot initialized: {np}p seat={seat}");
                             self.bot = Some(engine);
                             self.model_name = if np == 3 {
-                                "akagi-native3p".to_string()
+                                "xmh-native3p".to_string()
                             } else {
-                                "akagi-native4p".to_string()
+                                "xmh-native4p".to_string()
                             };
                             self.status = format!("内置模型已就绪 ({np}麻 · 座位{seat})");
                         }
@@ -516,9 +516,9 @@ impl AkagiSession {
                     } else if let Ok(engine) = native_bot::defaults::engine(np, seat) {
                         self.bot = Some(engine);
                         self.model_name = if np == 3 {
-                            "akagi-native3p".to_string()
+                            "xmh-native3p".to_string()
                         } else {
-                            "akagi-native4p".to_string()
+                            "xmh-native4p".to_string()
                         };
                         self.status = format!("内置模型已自动恢复 ({np}麻 · 座位{seat})");
                     }

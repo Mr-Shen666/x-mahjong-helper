@@ -13,14 +13,14 @@ pub mod session;
 
 use crate::bridge::Direction;
 use crate::config::Platform;
-use crate::session::AkagiSession;
+use crate::session::HelperSession;
 use jni::objects::{JByteArray, JClass, JFloatArray, JString};
 use jni::sys::{jboolean, jbyteArray, jfloatArray, jint, jlong, jstring};
 use jni::JNIEnv;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
 
-type SessionBox = Mutex<AkagiSession>;
+type SessionBox = Mutex<HelperSession>;
 
 fn to_jstring(env: &JNIEnv, s: &str) -> jstring {
     env.new_string(s)
@@ -29,7 +29,7 @@ fn to_jstring(env: &JNIEnv, s: &str) -> jstring {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeInitLogging(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeInitLogging(
     _env: JNIEnv,
     _class: JClass,
 ) {
@@ -38,13 +38,13 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeInitLogging(
         android_logger::init_once(
             android_logger::Config::default()
                 .with_max_level(log::LevelFilter::Info)
-                .with_tag("AkagiCore"),
+                .with_tag("XMahjongCore"),
         );
     }
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeGetVersion(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeGetVersion(
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -52,7 +52,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeGetVersion(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeCreateSession(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeCreateSession(
     mut env: JNIEnv,
     _class: JClass,
     platform: JString,
@@ -62,7 +62,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeCreateSession(
             .get_string(&platform)
             .map(|s| s.into())
             .unwrap_or_else(|_| "majsoul".to_string());
-        let session = Box::new(Mutex::new(AkagiSession::new(Platform::from_str_id(
+        let session = Box::new(Mutex::new(HelperSession::new(Platform::from_str_id(
             &plat_str,
         ))));
         Box::into_raw(session) as jlong
@@ -71,7 +71,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeCreateSession(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeDestroySession(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeDestroySession(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -85,7 +85,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeDestroySession
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeSwitchPlatform(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeSwitchPlatform(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -107,7 +107,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeSwitchPlatform
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeReset(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeReset(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -126,7 +126,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeReset(
 /// ws_id: unique WebSocket connection id; direction: 0 = Up, 1 = Down
 /// Returns updated HUD JSON if state changed, otherwise empty string.
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeFeedFrame(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeFeedFrame(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -159,7 +159,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeFeedFrame(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeGetHudJson(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeGetHudJson(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -178,7 +178,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeGetHudJson(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeSetMortalEnabled(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeSetMortalEnabled(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -196,7 +196,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeSetMortalEnabl
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeTakeMortalObs(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeTakeMortalObs(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -228,7 +228,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeTakeMortalObs(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeSubmitMortalOutput(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeSubmitMortalOutput(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -256,7 +256,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeSubmitMortalOu
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeTakeReachObs(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeTakeReachObs(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -288,7 +288,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeTakeReachObs(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeSubmitReachOutput(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeSubmitReachOutput(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -316,7 +316,7 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeSubmitReachOut
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeBuildMatchGameFrame(
+pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeBuildMatchGameFrame(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,

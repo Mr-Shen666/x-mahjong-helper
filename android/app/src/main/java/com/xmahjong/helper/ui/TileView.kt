@@ -1,4 +1,4 @@
-package com.akagi.android.ui
+package com.xmahjong.helper.ui
 
 import android.content.Context
 import android.graphics.BitmapFactory

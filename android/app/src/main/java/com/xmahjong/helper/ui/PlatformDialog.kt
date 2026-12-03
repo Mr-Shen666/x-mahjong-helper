@@ -1,4 +1,4 @@
-package com.akagi.android.ui
+package com.xmahjong.helper.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,9 +23,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.akagi.android.model.AutoPlayConfig
-import com.akagi.android.model.GamePlatform
-import com.akagi.android.model.MajsoulRankedRoom
+import com.xmahjong.helper.model.AutoPlayConfig
+import com.xmahjong.helper.model.GamePlatform
+import com.xmahjong.helper.model.MajsoulRankedRoom
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -49,7 +49,7 @@ fun PlatformSettingsDialog(
         textContentColor = Color(0xFFCBD5E1),
         title = {
             Text(
-                text = "Akagi 设置",
+                text = "X麻将助手 设置",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp
             )
@@ -219,7 +219,7 @@ fun PlatformSettingsDialog(
                 }
 
                 Text(
-                    text = "引擎 v$coreVersion · 4麻: Mortal v4 style_reach_high · 3麻: native_bot",
+                    text = "X麻将助手 v$coreVersion · 4麻: Mortal v4 · 3麻: 内置引擎",
                     fontSize = 10.sp,
                     color = Color(0xFF64748B)
                 )

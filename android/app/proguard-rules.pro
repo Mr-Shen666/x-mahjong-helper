@@ -1,5 +1,5 @@
--keep class com.akagi.android.jni.** { *; }
--keep class com.akagi.android.webview.** { *; }
+-keep class com.xmahjong.helper.jni.** { *; }
+-keep class com.xmahjong.helper.webview.** { *; }
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }

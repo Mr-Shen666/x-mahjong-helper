@@ -1,4 +1,4 @@
-package com.akagi.android
+package com.xmahjong.helper
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -47,18 +47,18 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.akagi.android.ai.MortalOnnxRunner
-import com.akagi.android.autoplay.MajsoulAutoPlayer
-import com.akagi.android.jni.AkagiCore
-import com.akagi.android.model.AutoPlayConfig
-import com.akagi.android.model.GamePlatform
-import com.akagi.android.model.HudPayload
-import com.akagi.android.model.MajsoulRankedRoom
-import com.akagi.android.ui.AkagiHudOverlay
-import com.akagi.android.ui.PlatformSettingsDialog
-import com.akagi.android.webview.AkagiJsBridge
-import com.akagi.android.webview.GamePageState
-import com.akagi.android.webview.createConfiguredGameWebView
+import com.xmahjong.helper.ai.MortalOnnxRunner
+import com.xmahjong.helper.autoplay.MajsoulAutoPlayer
+import com.xmahjong.helper.jni.MahjongCore
+import com.xmahjong.helper.model.AutoPlayConfig
+import com.xmahjong.helper.model.GamePlatform
+import com.xmahjong.helper.model.HudPayload
+import com.xmahjong.helper.model.MajsoulRankedRoom
+import com.xmahjong.helper.ui.HelperHudOverlay
+import com.xmahjong.helper.ui.PlatformSettingsDialog
+import com.xmahjong.helper.webview.HelperJsBridge
+import com.xmahjong.helper.webview.GamePageState
+import com.xmahjong.helper.webview.createConfiguredGameWebView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 
@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var sessionHandle: Long = 0L
     private var gameWebView: WebView? = null
     @Volatile private var mortalRunner: MortalOnnxRunner? = null
-    private lateinit var jsBridge: AkagiJsBridge
+    private lateinit var jsBridge: HelperJsBridge
     private lateinit var autoPlayer: MajsoulAutoPlayer
 
     private val hudFlow = MutableStateFlow(HudPayload())
@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
             buildMatchGameFrame = { modeId, msgId, fallbackVer ->
                 val handle = sessionHandle
                 if (handle != 0L) {
-                    AkagiCore.nativeBuildMatchGameFrame(handle, modeId, msgId, fallbackVer)
+                    MahjongCore.nativeBuildMatchGameFrame(handle, modeId, msgId, fallbackVer)
                 } else {
                     null
                 }
@@ -106,17 +106,17 @@ class MainActivity : ComponentActivity() {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
 
-        val coreVersion = AkagiCore.nativeGetVersion()
-        sessionHandle = AkagiCore.nativeCreateSession(platformFlow.value.bridgeId)
+        val coreVersion = MahjongCore.nativeGetVersion()
+        sessionHandle = MahjongCore.nativeCreateSession(platformFlow.value.bridgeId)
 
-        jsBridge = AkagiJsBridge { wsId, direction, bytes ->
+        jsBridge = HelperJsBridge { wsId, direction, bytes ->
             val handle = sessionHandle
-            if (handle == 0L) return@AkagiJsBridge
-            val updatedJson = AkagiCore.nativeFeedFrame(handle, wsId, direction, bytes)
+            if (handle == 0L) return@HelperJsBridge
+            val updatedJson = MahjongCore.nativeFeedFrame(handle, wsId, direction, bytes)
             if (updatedJson.isNotEmpty()) {
                 val runner = mortalRunner
                 val pendingObs = if (runner != null && runner.isReady) {
-                    AkagiCore.nativeTakeMortalObs(handle)
+                    MahjongCore.nativeTakeMortalObs(handle)
                 } else {
                     null
                 }
@@ -125,13 +125,13 @@ class MainActivity : ComponentActivity() {
                     // Run Mortal v4 ONNX inference BEFORE publishing HUD to avoid flicker
                     val va = runner.infer(pendingObs)
                     if (va != null) {
-                        var finalJson = AkagiCore.nativeSubmitMortalOutput(handle, va)
+                        var finalJson = MahjongCore.nativeSubmitMortalOutput(handle, va)
                         // True 2-pass Mortal v4 inference for optimal Riichi declaration discard
-                        val reachObs = AkagiCore.nativeTakeReachObs(handle)
+                        val reachObs = MahjongCore.nativeTakeReachObs(handle)
                         if (reachObs != null) {
                             val reachVa = runner.infer(reachObs)
                             if (reachVa != null) {
-                                finalJson = AkagiCore.nativeSubmitReachOutput(handle, reachVa)
+                                finalJson = MahjongCore.nativeSubmitReachOutput(handle, reachVa)
                             }
                         }
                         if (finalJson.isNotEmpty()) {
@@ -153,7 +153,7 @@ class MainActivity : ComponentActivity() {
             jsBridge.execute {
                 val handle = sessionHandle
                 if (handle != 0L) {
-                    AkagiCore.nativeSetMortalEnabled(handle, runner.isReady)
+                    MahjongCore.nativeSetMortalEnabled(handle, runner.isReady)
                     refreshHudSnapshot()
                 }
             }
@@ -257,7 +257,7 @@ class MainActivity : ComponentActivity() {
                                                 val cm = getSystemService(Context.CLIPBOARD_SERVICE)
                                                     as? ClipboardManager
                                                 cm?.setPrimaryClip(
-                                                    ClipData.newPlainText("Akagi诊断", diag)
+                                                    ClipData.newPlainText("X麻将助手诊断", diag)
                                                 )
                                                 Toast.makeText(
                                                     this@MainActivity,
@@ -288,7 +288,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    AkagiHudOverlay(
+                    HelperHudOverlay(
                         hud = hud,
                         autoPlayConfig = autoPlayCfg,
                         hudAlpha = hudAlpha,
@@ -312,7 +312,7 @@ class MainActivity : ComponentActivity() {
                                 jsBridge.execute {
                                     val handle = sessionHandle
                                     if (handle != 0L) {
-                                        AkagiCore.nativeSwitchPlatform(handle, next.bridgeId)
+                                        MahjongCore.nativeSwitchPlatform(handle, next.bridgeId)
                                         refreshHudSnapshot()
                                     }
                                 }
@@ -332,7 +332,7 @@ class MainActivity : ComponentActivity() {
                                 jsBridge.execute {
                                     val handle = sessionHandle
                                     if (handle != 0L) {
-                                        AkagiCore.nativeReset(handle)
+                                        MahjongCore.nativeReset(handle)
                                         refreshHudSnapshot()
                                     }
                                 }
@@ -368,14 +368,14 @@ class MainActivity : ComponentActivity() {
     private fun refreshHudSnapshot() {
         val handle = sessionHandle
         if (handle == 0L) return
-        val raw = AkagiCore.nativeGetHudJson(handle)
+        val raw = MahjongCore.nativeGetHudJson(handle)
         if (raw.isNotEmpty()) {
             publishHudJson(raw)
         }
     }
 
     private fun loadAutoPlayConfig(): AutoPlayConfig {
-        val prefs = getSharedPreferences("akagi_prefs", Context.MODE_PRIVATE)
+        val prefs = getSharedPreferences("xmahjong_prefs", Context.MODE_PRIVATE)
         return AutoPlayConfig(
             enabled = prefs.getBoolean("autoplay_enabled", false),
             minDelaySec = prefs.getFloat("autoplay_min_sec", 0.8f),
@@ -386,7 +386,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveAutoPlayConfig(cfg: AutoPlayConfig) {
-        getSharedPreferences("akagi_prefs", Context.MODE_PRIVATE)
+        getSharedPreferences("xmahjong_prefs", Context.MODE_PRIVATE)
             .edit()
             .putBoolean("autoplay_enabled", cfg.enabled)
             .putFloat("autoplay_min_sec", cfg.minDelaySec)
@@ -408,7 +408,7 @@ class MainActivity : ComponentActivity() {
         jsBridge.shutdown {
             runnerToClose?.close()
             if (handleToDestroy != 0L) {
-                AkagiCore.nativeDestroySession(handleToDestroy)
+                MahjongCore.nativeDestroySession(handleToDestroy)
             }
         }
     }

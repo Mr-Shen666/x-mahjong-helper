@@ -1,6 +1,6 @@
 (() => {
-    if (window.__akagiCanvasLayout) return;
-    window.__akagiCanvasLayout = 'waiting-for-canvas';
+    if (window.__xmhCanvasLayout) return;
+    window.__xmhCanvasLayout = 'waiting-for-canvas';
 
     const deadline = Date.now() + 60000;
     const timer = window.setInterval(repair, 250);
@@ -22,8 +22,8 @@
     function repair() {
         if (Date.now() >= deadline) {
             window.clearInterval(timer);
-            if (window.__akagiCanvasLayout !== 'inline-still-hidden') {
-                window.__akagiCanvasLayout = 'timed-out';
+            if (window.__xmhCanvasLayout !== 'inline-still-hidden') {
+                window.__xmhCanvasLayout = 'timed-out';
             }
             return;
         }
@@ -43,7 +43,7 @@
         if (!resizeRequested) {
             // Give the game's own resize handler a chance to restore its layout first.
             resizeRequested = true;
-            window.__akagiCanvasLayout = 'resize-requested';
+            window.__xmhCanvasLayout = 'resize-requested';
             window.dispatchEvent(new Event('resize'));
             return;
         }
@@ -53,17 +53,17 @@
         if (isVisible(container, canvas, width, height)) {
             finish('inline-layout');
         } else {
-            window.__akagiCanvasLayout = 'inline-still-hidden';
+            window.__xmhCanvasLayout = 'inline-still-hidden';
             if (inlineAttempts >= 4) window.clearInterval(timer);
         }
 
         function finish(status) {
             window.clearInterval(timer);
-            window.__akagiCanvasLayout = status;
+            window.__xmhCanvasLayout = status;
             if (inlineAttempts > 0) {
                 window.addEventListener('resize', () => {
-                    clearTimeout(window.__akagiCanvasResizeTimer);
-                    window.__akagiCanvasResizeTimer = setTimeout(() => {
+                    clearTimeout(window.__xmhCanvasResizeTimer);
+                    window.__xmhCanvasResizeTimer = setTimeout(() => {
                         if (canvas.isConnected && window.innerWidth > 0 && window.innerHeight > 0) {
                             applyLandscapeLayout(container, canvas, window.innerWidth, window.innerHeight);
                         }

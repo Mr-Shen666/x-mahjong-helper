@@ -1,4 +1,4 @@
-package com.akagi.android.model
+package com.xmahjong.helper.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable

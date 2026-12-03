@@ -1,4 +1,4 @@
-package com.akagi.android.ui
+package com.xmahjong.helper.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,9 +41,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.akagi.android.model.AutoPlayConfig
-import com.akagi.android.model.BotCandidateUi
-import com.akagi.android.model.HudPayload
+import com.xmahjong.helper.model.AutoPlayConfig
+import com.xmahjong.helper.model.BotCandidateUi
+import com.xmahjong.helper.model.HudPayload
 import kotlin.math.roundToInt
 
 private fun actionLabel(action: String): String = when (action) {
@@ -76,7 +76,7 @@ private fun shantenLabel(shanten: Int): String = when {
 }
 
 @Composable
-fun AkagiHudOverlay(
+fun HelperHudOverlay(
     hud: HudPayload,
     autoPlayConfig: AutoPlayConfig,
     hudAlpha: Float,
@@ -109,7 +109,7 @@ fun AkagiHudOverlay(
             .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            // Compact Header (no "Akagi · 雀魂国服" text)
+            // Compact Header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,

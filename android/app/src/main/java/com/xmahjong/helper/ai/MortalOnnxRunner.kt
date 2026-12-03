@@ -1,4 +1,4 @@
-package com.akagi.android.ai
+package com.xmahjong.helper.ai
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment

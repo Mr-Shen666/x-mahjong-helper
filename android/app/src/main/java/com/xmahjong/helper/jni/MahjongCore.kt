@@ -1,8 +1,8 @@
-package com.akagi.android.jni
+package com.xmahjong.helper.jni
 
-object AkagiCore {
+object MahjongCore {
     init {
-        System.loadLibrary("akagi_core")
+        System.loadLibrary("xmahjong_core")
         nativeInitLogging()
     }
 

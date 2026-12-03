@@ -1,4 +1,4 @@
-package com.akagi.android.autoplay
+package com.xmahjong.helper.autoplay
 
 import android.os.Handler
 import android.os.Looper
@@ -7,9 +7,9 @@ import android.util.Base64
 import android.util.Log
 import android.view.MotionEvent
 import android.webkit.WebView
-import com.akagi.android.model.AutoPlayConfig
-import com.akagi.android.model.BotCandidateUi
-import com.akagi.android.model.HudPayload
+import com.xmahjong.helper.model.AutoPlayConfig
+import com.xmahjong.helper.model.BotCandidateUi
+import com.xmahjong.helper.model.HudPayload
 import org.json.JSONObject
 import org.json.JSONTokener
 import kotlin.math.max
@@ -266,7 +266,7 @@ class MajsoulAutoPlayer(
     private fun sendLobbyMatchGame(modeId: Int, preferredWsId: Int?) {
         val wv = webViewProvider() ?: return
         val wsArg = preferredWsId?.toString() ?: "null"
-        wv.evaluateJavascript("window.__akagiLobbyInfo ? window.__akagiLobbyInfo($wsArg) : ''") { raw ->
+        wv.evaluateJavascript("window.__xmhLobbyInfo ? window.__xmhLobbyInfo($wsArg) : ''") { raw ->
             if (currentlyInGame) return@evaluateJavascript
             val info = runCatching {
                 when (val parsed = JSONTokener(raw).nextValue()) {
@@ -283,7 +283,7 @@ class MajsoulAutoPlayer(
                 val frameBytes = buildMatchGameFrame(modeId, nextMsgId, webglVer)
                 if (wsId > 0 && frameBytes != null && frameBytes.isNotEmpty()) {
                     val b64 = Base64.encodeToString(frameBytes, Base64.NO_WRAP)
-                    wv.evaluateJavascript("window.__akagiSendBinary($wsId, '$b64')") { res ->
+                    wv.evaluateJavascript("window.__xmhSendBinary($wsId, '$b64')") { res ->
                         Log.i(TAG, "Unity WS auto-requeue mode=$modeId ws=$wsId res=$res")
                     }
                     return@evaluateJavascript
@@ -321,7 +321,7 @@ class MajsoulAutoPlayer(
     }
 
     /**
-     * Converts Akagi's 16:9 normalized coordinate (x in 0..16, y in 0..9) into
+     * Converts 16:9 normalized coordinate (x in 0..16, y in 0..9) into
      * actual WebView pixel coordinates accounting for letterboxing/pillarboxing,
      * then dispatches a realistic Android touch event.
      */

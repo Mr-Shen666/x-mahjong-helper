@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AkagiAndroid"
+rootProject.name = "XMahjongHelper"
 include(":app")

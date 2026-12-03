@@ -1,63 +1,37 @@
-# Akagi Android
+# X麻将助手
 
-基于 [shinkuan/Akagi](https://github.com/shinkuan/Akagi) (V3 Rust 核心) 构建的 **安卓原生版日麻实时 AI 辅助工具**。
+专为安卓手机打造的日麻 AI 实时辅助工具，内置离线 AI 推理引擎，支持 **雀魂（国服 / 日服 / 国际服）** 与 **天凤**，免 Root、免证书、安装即用。
 
-> 免责声明：本项目仅供学习、复盘与研究使用。游戏官方可能会检测异常行为，任何账号风险由使用者自行承担。
+> **免责声明**：本项目仅供学习、复盘与日常交流研究使用。请理性使用并遵守各平台规则，任何账号相关风险由使用者自行承担。
 
-## 核心特性
+## 下载与安装
 
-- **免 Root / 免证书 / 开箱即用**：内置全屏横屏 WebView 浏览器，自动注入 `ws_hook.js` 拦截 WebSocket 帧数据，无需安装 CA 证书、无需配置 VPN。
-- **复用 Akagi V3 原版 Rust 核心**：
-  - 完整复用上游 **雀魂 (Majsoul Protobuf `liqi.proto`)** 与 **天凤 (Tenhou JSON)** 协议桥接。
-  - 完整复用上游 `riichienv-core` 牌局状态追踪器与牌效/放铳风险分析引擎。
-  - **4 麻默认使用 Mortal v4 `style_reach_high` 模型**（来自 [`jjeyxb/mia-mortal-style`](https://huggingface.co/jjeyxb/mia-mortal-style)，爱立直风格微调权重）：
-    - Rust 端内置提取自 `Equim-chan/Mortal` (`libriichi`) 的纯 Rust Mortal v4 特征编码器（`mortal_obs`，精确输出 `1012×34` 特征与 46 维合法动作掩码）。
-    - Android 端集成 `ONNX Runtime Android` 本地高速离线推理（ARM NEON 加速），GitHub Actions 会自动从 HuggingFace 下载 `style_reach_high.pth` 并量化转换为 `style_reach_high.onnx` 打包进 APK。
-  - **3 麻自动回退 Akagi 内置 `native_bot` 3p 模型**，同样纯离线运行。
-- **可拖拽 / 可折叠实时 HUD**：
-  - AI Top-3 推荐动作（切牌 / 立直 / 碰 / 吃 / 杠 / 和牌 / 拔北）与置信度进度条。
-  - 实时显示向听数、听牌/振听提示、和牌率、待牌与剩余枚数、攻守切牌参考、宝牌指示牌、各家立直与听牌率。
-  - 支持在 **雀魂国服 / 雀魂日服 / 雀魂国际服 / 天凤** 之间一键切换，并可调节 HUD 透明度。
+1. 前往本仓库右侧的 [**Releases**](../../releases/latest) 页面，下载最新版的 `X麻将助手` 安装包（`.apk`）。
+2. 在安卓手机上直接安装（若系统提示「允许安装来自此来源的应用」，点击允许即可）。
+3. 打开 **X麻将助手**，登录你的游戏账号即可直接开始对局。
 
-## 目录结构
+> 建议环境：Android 8.0 及以上系统，并保持手机自带的 **Android System WebView** 为较新版本以获得最佳画面流畅度。
 
-```text
-akagi-android/
-├── .github/workflows/android-apk.yml   # GitHub Actions 自动编译 Rust .so 并打包 APK
-├── rust/
-│   ├── native_bot/                     # Akagi 内置纯 Rust AI 推理引擎与 4麻/3麻模型权重
-│   └── akagi_android_core/             # Android JNI 核心库 (libakagi_core.so)
-└── android/                            # 原生 Android 工程 (Kotlin + Jetpack Compose)
-    └── app/src/main/
-        ├── assets/ws_hook.js           # WebView WebSocket 拦截脚本
-        └── java/com/akagi/android/     # MainActivity, JNI, WebView, Compose HUD
-```
+## 主要功能
 
-## 如何云端一键打包 APK（推荐，无需本地安装环境）
+- **开箱即用**：内置全屏横屏游戏环境，无需 Root、无需安装 CA 证书、无需配置代理或 VPN。
+- **双引擎离线 AI 实时推荐**：
+  - **四人麻将**：搭载本地离线 Mortal v4 模型，实时给出 Top-3 推荐动作（切牌 / 立直 / 吃 / 碰 / 杠 / 和牌）及置信度。
+  - **三人麻将**：自动启用内置三麻离线 AI 引擎（支持拔北等三麻规则），同样全程本地运行。
+- **可拖拽精简悬浮窗**：
+  - 默认折叠状态下仅展示紧凑的 Top-3 动作建议，不遮挡牌桌视野。
+  - 点击悬浮窗顶部即可展开，查看 **向听数、振听提示、和牌率、宝牌指示牌、待牌、攻守切牌参考**，以及 **他家实时听牌率与预计胡牌点数**。
+  - 支持自由拖动悬浮窗位置，并可在设置中自由调节透明度。
+- **智能托管（雀魂）**：
+  - 点击悬浮窗右上角设置图标进入 **「X麻将助手 设置」**，可按需开启 **自动下牌**，并自定义最快 / 最慢思考时间区间。
+  - 支持开启 **对局结束自动下一把**，自由选择续打的段位场（铜 / 银 / 金 / 玉 / 王座 · 四人 / 三人东或南）。
+- **多平台一键切换**：可在设置中随时切换 **雀魂国服 / 雀魂日服 / 雀魂国际服 / 天凤**。
 
-1. 在 GitHub 上新建一个仓库（Public 或 Private 均可）。
-2. 将整个 `akagi-android/` 目录上传/推送到该仓库的 `main` 分支。
-3. 打开仓库顶部的 **Actions** 页面，等待 **Build Akagi Android APK** 工作流自动运行完成（首次编译 Rust 依赖约 6–10 分钟，后续因有缓存会更快）。
-4. 运行完成后，在页面底部的 **Artifacts** 区域点击下载 `akagi-android-apk`，解压即可得到可直接安装到安卓手机的 `app-release.apk`。
+## 常见问题
 
-## 本地编译方式（可选）
-
-如果希望在本机编译，需要安装：
-- Rust (`rustup target add aarch64-linux-android armv7-linux-androideabi`) + `cargo install cargo-ndk`
-- `protoc` (Protobuf 编译器)
-- JDK 17 + Android SDK (API 35) + Android NDK 27
-
-执行：
-```bash
-cd rust
-cargo ndk -t arm64-v8a -t armeabi-v7a -o ../android/app/src/main/jniLibs build --release -p akagi_android_core
-
-cd ../android
-gradle assembleRelease
-```
-
-APK 输出路径：`android/app/build/outputs/apk/release/app-release.apk`。
+- **进入游戏后黑屏或长时间加载**：请检查当前网络环境，点击悬浮窗上的刷新图标或错误提示中的「重新加载」重试；如仍异常，建议在手机应用商店更新系统组件 **Android System WebView**。
+- **中途切后台或断线重连后提示不同步**：进入设置点击「重置状态」，或刷新游戏页面即可自动恢复同步。
 
 ## 许可证
 
-遵循上游 [Akagi](https://github.com/shinkuan/Akagi) 的 Apache-2.0 许可证。
+本项目遵循 Apache-2.0 许可证开源，第三方开源组件声明详见 [LICENSE.txt](LICENSE.txt) 与 [NOTICE](NOTICE)。
