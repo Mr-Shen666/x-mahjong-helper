@@ -85,7 +85,17 @@ class MainActivity : ComponentActivity() {
 
         // Restore persisted AutoPlay & ranked room preferences
         autoPlayFlow.value = loadAutoPlayConfig()
-        autoPlayer = MajsoulAutoPlayer { gameWebView }
+        autoPlayer = MajsoulAutoPlayer(
+            webViewProvider = { gameWebView },
+            buildMatchGameFrame = { modeId, msgId, fallbackVer ->
+                val handle = sessionHandle
+                if (handle != 0L) {
+                    AkagiCore.nativeBuildMatchGameFrame(handle, modeId, msgId, fallbackVer)
+                } else {
+                    null
+                }
+            }
+        )
 
         // Keep screen on and enter immersive fullscreen landscape mode
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -104,21 +114,34 @@ class MainActivity : ComponentActivity() {
             if (handle == 0L) return@AkagiJsBridge
             val updatedJson = AkagiCore.nativeFeedFrame(handle, wsId, direction, bytes)
             if (updatedJson.isNotEmpty()) {
-                publishHudJson(updatedJson)
-
-                // If 4p Mortal v4 has a pending observation, run style_reach_high.onnx
                 val runner = mortalRunner
-                if (runner != null && runner.isReady) {
-                    val obs = AkagiCore.nativeTakeMortalObs(handle)
-                    if (obs != null) {
-                        val va = runner.infer(obs)
-                        if (va != null) {
-                            val afterMortalJson = AkagiCore.nativeSubmitMortalOutput(handle, va)
-                            if (afterMortalJson.isNotEmpty()) {
-                                publishHudJson(afterMortalJson)
+                val pendingObs = if (runner != null && runner.isReady) {
+                    AkagiCore.nativeTakeMortalObs(handle)
+                } else {
+                    null
+                }
+
+                if (pendingObs != null && runner != null) {
+                    // Run Mortal v4 ONNX inference BEFORE publishing HUD to avoid flicker
+                    val va = runner.infer(pendingObs)
+                    if (va != null) {
+                        var finalJson = AkagiCore.nativeSubmitMortalOutput(handle, va)
+                        // True 2-pass Mortal v4 inference for optimal Riichi declaration discard
+                        val reachObs = AkagiCore.nativeTakeReachObs(handle)
+                        if (reachObs != null) {
+                            val reachVa = runner.infer(reachObs)
+                            if (reachVa != null) {
+                                finalJson = AkagiCore.nativeSubmitReachOutput(handle, reachVa)
                             }
                         }
+                        if (finalJson.isNotEmpty()) {
+                            publishHudJson(finalJson)
+                        }
+                    } else {
+                        publishHudJson(updatedJson)
                     }
+                } else {
+                    publishHudJson(updatedJson)
                 }
             }
         }

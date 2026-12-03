@@ -10,13 +10,15 @@ use tracing::debug;
 const DISPLAY_TEMP: f32 = 0.10;
 
 /// Maintains a pure-Rust Mortal v4 `PlayerState` (from `libriichi`) for 4-player games,
-/// producing exact `(1012, 34)` float32 observations and decoding the 47-float `(V, A[46])`
-/// ONNX output of `style_reach_high.pth` back into ranked `BotCandidateUi` recommendations.
+/// producing exact `(1012, 34)` float32 observations, decoding the 47-float `(V, A[46])`
+/// ONNX output of `style_reach_high.pth`, and supporting true 2-pass Mortal inference
+/// for optimal Riichi discard selection when multiple tenpai discards exist.
 pub struct MortalAdapter {
     state: PlayerState,
     seat: u8,
     pending_obs: Option<Vec<f32>>,
     last_mask: [bool; ACTION_SPACE],
+    pending_reach_obs: Option<(Vec<f32>, [bool; ACTION_SPACE])>,
 }
 
 impl MortalAdapter {
@@ -27,6 +29,7 @@ impl MortalAdapter {
             seat,
             pending_obs: None,
             last_mask: [false; ACTION_SPACE],
+            pending_reach_obs: None,
         }
     }
 
@@ -40,6 +43,8 @@ impl MortalAdapter {
         let Some(mortal_ev) = convert_to_mortal_event(ev) else {
             return false;
         };
+
+        self.pending_reach_obs = None;
 
         match self.state.update(&mortal_ev) {
             Ok(cans) => {
@@ -76,9 +81,16 @@ impl MortalAdapter {
         self.pending_obs.take()
     }
 
-    /// Returns the Majsoul action button names currently offered to our seat.
-    /// In Majsoul, whenever ANY action button (including own-turn Riichi / Zimo / Kan / Kyushu)
-    /// is shown, the rightmost slot `ACTIONS[0]` is ALWAYS the "跳过" (Pass) button.
+    pub fn has_pending_reach_obs(&self) -> bool {
+        self.pending_reach_obs.is_some()
+    }
+
+    pub fn take_pending_reach_obs(&mut self) -> Option<Vec<f32>> {
+        self.pending_reach_obs.as_ref().map(|(obs, _)| obs.clone())
+    }
+
+    /// Returns the Majsoul action button names currently offered to our seat (fallback for Tenhou).
+    /// In Majsoul, whenever ANY action button is shown, slot 0 is always "pass".
     pub fn available_ops(&self) -> Vec<String> {
         let c = self.state.last_cans();
         let mut ops = Vec::new();
@@ -117,7 +129,11 @@ impl MortalAdapter {
 
     /// Decode Mortal v4 ONNX output (`va`: 47 floats = `[V, A_0..A_45]`) using the
     /// legal action mask from the latest decision point, returning top-3 candidates.
-    pub fn decode_va(&self, va: &[f32]) -> (Vec<BotCandidateUi>, bool) {
+    /// If the top recommendation is `Reach` and multiple legal tenpai discards exist,
+    /// prepares a second-pass `pending_reach_obs` so Kotlin can run exact Mortal v4
+    /// post-Reach discard inference.
+    pub fn decode_va(&mut self, va: &[f32]) -> (Vec<BotCandidateUi>, bool) {
+        self.pending_reach_obs = None;
         if va.len() < 1 + ACTION_SPACE {
             return (Vec::new(), false);
         }
@@ -146,6 +162,32 @@ impl MortalAdapter {
             .collect();
         scored.sort_by(|x, y| y.1.total_cmp(&x.1));
 
+        // If #1 choice is Reach (37) and >= 2 tenpai discards exist, queue exact 2nd-pass obs
+        if scored[0].0 == 37 && self.state.last_cans().can_discard {
+            let mut tenpai_cands = self.state.discard_candidates_with_unconditional_tenpai_aka();
+            if !tenpai_cands.iter().any(|&ok| ok) {
+                tenpai_cands = self.state.discard_candidates_aka();
+            }
+            if tenpai_cands.iter().filter(|&&ok| ok).count() >= 2 {
+                let mut reach_state = self.state.clone();
+                if reach_state
+                    .update(&MortalEvent::Reach { actor: self.seat })
+                    .is_ok()
+                {
+                    let (obs, mask) = reach_state.encode_obs(4, false);
+                    let mut mask_arr = [false; ACTION_SPACE];
+                    for (i, &b) in mask.iter().take(ACTION_SPACE).enumerate() {
+                        mask_arr[i] = b;
+                    }
+                    let obs_flat = obs
+                        .as_slice()
+                        .map(|s| s.to_vec())
+                        .unwrap_or_else(|| obs.iter().copied().collect());
+                    self.pending_reach_obs = Some((obs_flat, mask_arr));
+                }
+            }
+        }
+
         // Softmax over legal Q-values for clean HUD probability bars
         let max_q = scored[0].1;
         let exps: Vec<f32> = scored
@@ -167,9 +209,28 @@ impl MortalAdapter {
         (candidates, forced)
     }
 
-    /// Pick the best legal tile to discard when declaring Riichi, using Mortal's
-    /// advantage logits `a[0..37]` filtered to legal tenpai-producing discards.
-    fn pick_riichi_discard(&self, a: &[f32]) -> (Option<String>, bool) {
+    /// Decode the second-pass post-Reach ONNX output (`va`: 47 floats) to select the
+    /// exact Mortal v4 Riichi declaration discard tile.
+    pub fn decode_reach_va(&mut self, va: &[f32]) -> Option<(String, bool)> {
+        let (_, reach_mask) = self.pending_reach_obs.take()?;
+        if va.len() < 1 + ACTION_SPACE {
+            return None;
+        }
+        let a = &va[1..1 + ACTION_SPACE];
+        let best_idx = (0..=36)
+            .filter(|&i| reach_mask[i])
+            .max_by(|&i, &j| a[i].total_cmp(&a[j]))?;
+        let tile = Tile::try_from(best_idx).ok()?.to_string();
+        let tsumogiri = self
+            .state
+            .last_self_tsumo()
+            .is_some_and(|t| t.as_usize() == best_idx);
+        Some((tile, tsumogiri))
+    }
+
+    /// Fallback single-pass Riichi discard selector (used when only 1 tenpai discard exists
+    /// or before 2nd-pass inference completes).
+    fn pick_riichi_discard_fallback(&self, a: &[f32]) -> (Option<String>, bool) {
         if !self.state.last_cans().can_discard {
             return (None, false);
         }
@@ -194,6 +255,66 @@ impl MortalAdapter {
         (tile, tsumogiri)
     }
 
+    /// Compute the exact 2 tiles consumed from our hand for Chi (Low=38, Mid=39, High=40),
+    /// preferring red-5 when held (matching Mortal's exact behavior).
+    fn chi_consumed(&self, idx: usize) -> Vec<String> {
+        let Some(pai) = self.state.last_kawa_tile() else {
+            return Vec::new();
+        };
+        let base = pai.deaka().as_usize();
+        if base >= 27 {
+            return Vec::new();
+        }
+        let suit_offset = (base / 9) * 9;
+        let num = base % 9; // 0..8 representing 1..9
+        let pair_nums: Option<(usize, usize)> = match idx {
+            38 if num + 2 <= 8 => Some((num + 1, num + 2)), // ChiLow
+            39 if num >= 1 && num + 1 <= 8 => Some((num - 1, num + 1)), // ChiMid
+            40 if num >= 2 => Some((num - 2, num - 1)),     // ChiHigh
+            _ => None,
+        };
+        let Some((n1, n2)) = pair_nums else {
+            return Vec::new();
+        };
+        let akas = self.state.akas_in_hand();
+        let suit_idx = base / 9;
+        let fmt_tile = |n: usize| -> String {
+            let tid = suit_offset + n;
+            if n == 4 && akas[suit_idx] {
+                let red_tid = 34 + suit_idx;
+                Tile::try_from(red_tid)
+                    .map(|t| t.to_string())
+                    .unwrap_or_default()
+            } else {
+                Tile::try_from(tid)
+                    .map(|t| t.to_string())
+                    .unwrap_or_default()
+            }
+        };
+        vec![fmt_tile(n1), fmt_tile(n2)]
+    }
+
+    /// Compute the exact 2 tiles consumed from our hand for Pon (41), preferring red-5.
+    fn pon_consumed(&self) -> Vec<String> {
+        let Some(pai) = self.state.last_kawa_tile() else {
+            return Vec::new();
+        };
+        let base = pai.deaka().as_usize();
+        let normal = Tile::try_from(base)
+            .map(|t| t.to_string())
+            .unwrap_or_default();
+        if base < 27 && base % 9 == 4 {
+            let suit_idx = base / 9;
+            if self.state.akas_in_hand()[suit_idx] {
+                let red = Tile::try_from(34 + suit_idx)
+                    .map(|t| t.to_string())
+                    .unwrap_or_else(|_| normal.clone());
+                return vec![red, normal];
+            }
+        }
+        vec![normal.clone(), normal]
+    }
+
     fn action_idx_to_ui(&self, idx: usize, prob_pct: f32, a: &[f32]) -> BotCandidateUi {
         let last_tile = self.state.last_kawa_tile().map(|t| t.to_string());
         match idx {
@@ -211,31 +332,39 @@ impl MortalAdapter {
                     consumed: Vec::new(),
                     prob_pct,
                     tsumogiri,
+                    call_option_idx: None,
+                    call_option_count: 0,
                 }
             }
             37 => {
-                let (reach_tile, tsumogiri) = self.pick_riichi_discard(a);
+                let (reach_tile, tsumogiri) = self.pick_riichi_discard_fallback(a);
                 BotCandidateUi {
                     action: "reach".into(),
                     tile: reach_tile,
                     consumed: Vec::new(),
                     prob_pct,
                     tsumogiri,
+                    call_option_idx: None,
+                    call_option_count: 0,
                 }
             }
             38..=40 => BotCandidateUi {
                 action: "chi".into(),
                 tile: last_tile,
-                consumed: Vec::new(),
+                consumed: self.chi_consumed(idx),
                 prob_pct,
                 tsumogiri: false,
+                call_option_idx: None,
+                call_option_count: 0,
             },
             41 => BotCandidateUi {
                 action: "pon".into(),
                 tile: last_tile,
-                consumed: Vec::new(),
+                consumed: self.pon_consumed(),
                 prob_pct,
                 tsumogiri: false,
+                call_option_idx: None,
+                call_option_count: 0,
             },
             42 => {
                 let cans = self.state.last_cans();
@@ -261,10 +390,12 @@ impl MortalAdapter {
                 };
                 BotCandidateUi {
                     action: act.into(),
-                    tile: kan_tile,
-                    consumed: Vec::new(),
+                    tile: kan_tile.clone(),
+                    consumed: kan_tile.into_iter().collect(),
                     prob_pct,
                     tsumogiri: false,
+                    call_option_idx: None,
+                    call_option_count: 0,
                 }
             }
             43 => BotCandidateUi {
@@ -273,6 +404,8 @@ impl MortalAdapter {
                 consumed: Vec::new(),
                 prob_pct,
                 tsumogiri: false,
+                call_option_idx: None,
+                call_option_count: 0,
             },
             44 => BotCandidateUi {
                 action: "kyushu".into(),
@@ -280,6 +413,8 @@ impl MortalAdapter {
                 consumed: Vec::new(),
                 prob_pct,
                 tsumogiri: false,
+                call_option_idx: None,
+                call_option_count: 0,
             },
             _ => BotCandidateUi {
                 action: "pass".into(),
@@ -287,6 +422,8 @@ impl MortalAdapter {
                 consumed: Vec::new(),
                 prob_pct,
                 tsumogiri: false,
+                call_option_idx: None,
+                call_option_count: 0,
             },
         }
     }

@@ -60,7 +60,9 @@ data class BotCandidateUi(
     val tile: String? = null,
     val consumed: List<String> = emptyList(),
     @SerialName("prob_pct") val probPct: Float = 0f,
-    val tsumogiri: Boolean = false
+    val tsumogiri: Boolean = false,
+    @SerialName("call_option_idx") val callOptionIdx: Int? = null,
+    @SerialName("call_option_count") val callOptionCount: Int = 0
 )
 
 @Serializable
@@ -96,6 +98,7 @@ data class HudPayload(
     @SerialName("in_game") val inGame: Boolean = false,
     @SerialName("game_ended") val gameEnded: Boolean = false,
     @SerialName("decision_seq") val decisionSeq: Long = 0L,
+    @SerialName("lobby_ws_id") val lobbyWsId: Int? = null,
     val status: String = "待机中",
     @SerialName("frames_seen") val framesSeen: Long = 0,
     @SerialName("events_seen") val eventsSeen: Long = 0,

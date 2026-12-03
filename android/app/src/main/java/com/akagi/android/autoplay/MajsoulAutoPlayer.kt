@@ -3,24 +3,30 @@ package com.akagi.android.autoplay
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import android.view.MotionEvent
 import android.webkit.WebView
 import com.akagi.android.model.AutoPlayConfig
 import com.akagi.android.model.BotCandidateUi
 import com.akagi.android.model.HudPayload
+import org.json.JSONObject
+import org.json.JSONTokener
 import kotlin.math.max
 import kotlin.random.Random
 
 /**
- * Automates Mahjong Soul web moves and post-game ranked requeue inside the WebView,
- * using Akagi's calibrated 16:9 normalized coordinate table.
+ * Automates Mahjong Soul web moves (including multi-option Chi/Pon/Kan secondary popups,
+ * safe two-step Riichi, opening-deal grace delay) and Unity WebGL ranked auto-requeue
+ * over the live authenticated Lobby WebSocket.
  */
 class MajsoulAutoPlayer(
-    private val webViewProvider: () -> WebView?
+    private val webViewProvider: () -> WebView?,
+    private val buildMatchGameFrame: (modeId: Int, msgId: Int, fallbackVersion: String) -> ByteArray?
 ) {
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var latestDecisionSeq: Long = 0L
+    @Volatile private var currentlyInGame: Boolean = false
     private var lastActedSeq: Long = -1L
     private var wasGameEnded: Boolean = false
     private var pendingMoveRunnable: Runnable? = null
@@ -28,13 +34,14 @@ class MajsoulAutoPlayer(
 
     fun onHudUpdate(hud: HudPayload, config: AutoPlayConfig) {
         latestDecisionSeq = hud.decisionSeq
+        currentlyInGame = hud.inGame
 
         // 1. Handle Auto-Next-Match when a game transitions into ended state
         if (hud.gameEnded && !wasGameEnded) {
             wasGameEnded = true
             cancelPendingMove()
             if (config.autoNextMatch && hud.platform == "majsoul") {
-                scheduleAutoNextMatch(config.rankedRoom.modeId)
+                scheduleAutoNextMatch(config.rankedRoom.modeId, hud.lobbyWsId)
             }
             return
         }
@@ -69,8 +76,7 @@ class MajsoulAutoPlayer(
         val openingGraceMs = if (hud.turnCount == 0) OPENING_DEAL_ANIM_MS else 0L
         val delayMs = baseDelayMs + openingGraceMs
 
-        val snapshotHud = hud
-        scheduleAttempt(snapshotHud, top, delayMs, attempt = 0)
+        scheduleAttempt(hud, top, delayMs, attempt = 0)
     }
 
     private fun scheduleAttempt(
@@ -82,7 +88,7 @@ class MajsoulAutoPlayer(
         val runnable = Runnable {
             // Abort if a newer decision already arrived (prevents stale misclicks)
             if (latestDecisionSeq != snapshotHud.decisionSeq) return@Runnable
-            executeDecision(snapshotHud, cand)
+            executeDecision(snapshotHud, cand, attempt)
 
             // Self-healing retry: if an animation swallowed the click and the same
             // decision is still open 2.8s later, retry up to 2 times.
@@ -94,34 +100,26 @@ class MajsoulAutoPlayer(
         handler.postDelayed(runnable, delayMs)
     }
 
-    private fun executeDecision(hud: HudPayload, cand: BotCandidateUi) {
+    private fun executeDecision(hud: HudPayload, cand: BotCandidateUi, attempt: Int) {
         val wv = webViewProvider() ?: return
         when (cand.action) {
             "dahai" -> {
                 val pt = resolveDiscardCoord(hud, cand) ?: return
-                // Tap twice (130ms apart) so both single-click and double-click Majsoul settings work
-                tapNormalized(wv, pt.first, pt.second)
-                handler.postDelayed({
-                    if (latestDecisionSeq == hud.decisionSeq) {
-                        tapNormalized(wv, pt.first, pt.second)
-                    }
-                }, 130L)
+                doubleTapTile(wv, hud.decisionSeq, pt)
             }
             "reach" -> {
-                // Step 1: Click the Riichi button (with "pass" guaranteed at slot 0 -> Riichi at slot 1+)
-                clickActionButton(wv, hud.availableOps, "reach")
-                // Step 2: After Majsoul enters riichi-discard selection mode, click the predicted tile
-                if (cand.tile != null) {
-                    val pt = resolveDiscardCoord(hud, cand)
+                val pt = if (cand.tile != null) resolveDiscardCoord(hud, cand) else null
+                if (attempt == 1 && pt != null) {
+                    // Safe retry #1: if Reach button already succeeded and only the discard tap
+                    // was swallowed, re-tap the tile ONLY (never re-click Reach/Cancel-Riichi).
+                    doubleTapTile(wv, hud.decisionSeq, pt)
+                } else {
+                    // Attempt 0 (or final fallback attempt 2): click Riichi button then discard tile
+                    clickActionButton(wv, hud.availableOps, "reach")
                     if (pt != null) {
                         handler.postDelayed({
                             if (latestDecisionSeq == hud.decisionSeq) {
-                                tapNormalized(wv, pt.first, pt.second)
-                                handler.postDelayed({
-                                    if (latestDecisionSeq == hud.decisionSeq) {
-                                        tapNormalized(wv, pt.first, pt.second)
-                                    }
-                                }, 140L)
+                                doubleTapTile(wv, hud.decisionSeq, pt)
                             }
                         }, 550L)
                     }
@@ -131,10 +129,46 @@ class MajsoulAutoPlayer(
                 val op = if (hud.availableOps.contains("zimo")) "zimo" else "ron"
                 clickActionButton(wv, hud.availableOps, op)
             }
-            "pon", "chi", "daiminkan", "ankan", "kakan", "kyushu", "kita", "pass" -> {
+            "chi", "pon", "ankan", "kakan" -> {
+                val hasSecondary = cand.callOptionCount > 1 && cand.callOptionIdx != null
+                val secondaryPt = if (hasSecondary) {
+                    val idx = cand.callOptionIdx!!
+                    if (cand.action == "ankan" || cand.action == "kakan") {
+                        kanCandidatePos(idx, cand.callOptionCount)
+                    } else {
+                        candidatePos(idx, cand.callOptionCount)
+                    }
+                } else {
+                    null
+                }
+
+                if (attempt == 1 && secondaryPt != null) {
+                    // Retry #1: popup is likely already open — tap secondary candidate directly
+                    tapNormalized(wv, secondaryPt.first, secondaryPt.second)
+                } else {
+                    clickActionButton(wv, hud.availableOps, cand.action)
+                    if (secondaryPt != null) {
+                        handler.postDelayed({
+                            if (latestDecisionSeq == hud.decisionSeq) {
+                                tapNormalized(wv, secondaryPt.first, secondaryPt.second)
+                            }
+                        }, 450L)
+                    }
+                }
+            }
+            "daiminkan", "kyushu", "kita", "pass" -> {
                 clickActionButton(wv, hud.availableOps, cand.action)
             }
         }
+    }
+
+    private fun doubleTapTile(wv: WebView, seq: Long, pt: Pair<Double, Double>) {
+        tapNormalized(wv, pt.first, pt.second)
+        handler.postDelayed({
+            if (latestDecisionSeq == seq) {
+                tapNormalized(wv, pt.first, pt.second)
+            }
+        }, 135L)
     }
 
     /**
@@ -197,12 +231,18 @@ class MajsoulAutoPlayer(
         tapNormalized(wv, pt.first, pt.second)
     }
 
-    private fun scheduleAutoNextMatch(modeId: Int) {
+    /**
+     * Post-game auto-requeue compatible with both Unity WebGL (via live Lobby WebSocket
+     * binary Protobuf `.lq.Lobby.matchGame` injection) and legacy LayaAir (`app.NetAgent`).
+     */
+    private fun scheduleAutoNextMatch(modeId: Int, lobbyWsId: Int?) {
         cancelPendingRequeue()
+
         // Tap settlement "Confirm" button multiple times to clear score / rank / bond popups
-        val confirmDelays = listOf(5500L, 8500L, 11500L)
+        val confirmDelays = listOf(5500L, 8500L, 11500L, 14500L)
         for (d in confirmDelays) {
             val r = Runnable {
+                if (currentlyInGame) return@Runnable
                 webViewProvider()?.let { wv ->
                     tapNormalized(wv, 14.3, 8.2)
                 }
@@ -211,26 +251,73 @@ class MajsoulAutoPlayer(
             handler.postDelayed(r, d)
         }
 
-        // Request next ranked match directly via Majsoul's Lobby WebSocket client
-        val requeue = Runnable {
-            val wv = webViewProvider() ?: return@Runnable
-            val js = """
+        // Send `.lq.Lobby.matchGame` over the live Lobby WebSocket (works on Unity WebGL!)
+        val requeueDelays = listOf(16500L, 23000L)
+        for (d in requeueDelays) {
+            val r = Runnable {
+                if (currentlyInGame) return@Runnable
+                sendLobbyMatchGame(modeId, lobbyWsId)
+            }
+            pendingRequeueRunnables.add(r)
+            handler.postDelayed(r, d)
+        }
+    }
+
+    private fun sendLobbyMatchGame(modeId: Int, preferredWsId: Int?) {
+        val wv = webViewProvider() ?: return
+        val wsArg = preferredWsId?.toString() ?: "null"
+        wv.evaluateJavascript("window.__akagiLobbyInfo ? window.__akagiLobbyInfo($wsArg) : ''") { raw ->
+            if (currentlyInGame) return@evaluateJavascript
+            val info = runCatching {
+                when (val parsed = JSONTokener(raw).nextValue()) {
+                    is JSONObject -> parsed
+                    is String -> if (parsed.isNotBlank()) JSONObject(parsed) else null
+                    else -> null
+                }
+            }.getOrNull()
+
+            if (info?.optBoolean("ok") == true) {
+                val wsId = info.optInt("wsId", -1)
+                val nextMsgId = info.optInt("nextMsgId", 1001)
+                val webglVer = info.optString("ver", "")
+                val frameBytes = buildMatchGameFrame(modeId, nextMsgId, webglVer)
+                if (wsId > 0 && frameBytes != null && frameBytes.isNotEmpty()) {
+                    val b64 = Base64.encodeToString(frameBytes, Base64.NO_WRAP)
+                    wv.evaluateJavascript("window.__akagiSendBinary($wsId, '$b64')") { res ->
+                        Log.i(TAG, "Unity WS auto-requeue mode=$modeId ws=$wsId res=$res")
+                    }
+                    return@evaluateJavascript
+                }
+            }
+
+            // Legacy LayaAir fallback
+            val fallbackJs = """
                 (function() {
                   try {
                     if (window.app && app.NetAgent && app.NetAgent.sendReq2Lobby) {
                       app.NetAgent.sendReq2Lobby('Lobby', 'matchGame', { match_mode: $modeId }, function(){});
-                      return 'queued:$modeId';
+                      return 'queued_legacy:$modeId';
                     }
                   } catch (e) { return 'err:' + e; }
                   return 'no_lobby';
                 })();
             """.trimIndent()
-            wv.evaluateJavascript(js) { res ->
-                Log.i(TAG, "Auto-requeue mode=$modeId result=$res")
+            wv.evaluateJavascript(fallbackJs) { res ->
+                Log.i(TAG, "Legacy auto-requeue mode=$modeId res=$res")
             }
         }
-        pendingRequeueRunnables.add(requeue)
-        handler.postDelayed(requeue, 14500L)
+    }
+
+    private fun candidatePos(idx: Int, len: Int): Pair<Double, Double>? {
+        if (len <= 0) return null
+        val slot = ((-(len / 2.0) + idx + 0.5) * 2.0 + 5.0).toInt()
+        return CANDIDATES.getOrNull(slot)
+    }
+
+    private fun kanCandidatePos(idx: Int, len: Int): Pair<Double, Double>? {
+        if (len <= 0) return null
+        val slot = ((-(len / 2.0) + idx + 0.5) * 2.0 + 3.0).toInt()
+        return CANDIDATES_KAN.getOrNull(slot)
     }
 
     /**
@@ -343,6 +430,30 @@ class MajsoulAutoPlayer(
             10.875 to 4.8,
             8.6375 to 4.8,
             6.4 to 4.8
+        )
+
+        private val CANDIDATES = arrayOf(
+            3.6625 to 6.3,
+            4.49625 to 6.3,
+            5.33 to 6.3,
+            6.16375 to 6.3,
+            6.9975 to 6.3,
+            7.83125 to 6.3,
+            8.665 to 6.3,
+            9.49875 to 6.3,
+            10.3325 to 6.3,
+            11.16625 to 6.3,
+            12.0 to 6.3
+        )
+
+        private val CANDIDATES_KAN = arrayOf(
+            4.325 to 6.3,
+            5.4915 to 6.3,
+            6.6583 to 6.3,
+            7.825 to 6.3,
+            8.9917 to 6.3,
+            10.1583 to 6.3,
+            11.325 to 6.3
         )
     }
 }

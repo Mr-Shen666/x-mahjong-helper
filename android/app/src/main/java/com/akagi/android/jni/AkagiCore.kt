@@ -20,4 +20,12 @@ object AkagiCore {
     external fun nativeSetMortalEnabled(handle: Long, enabled: Boolean)
     external fun nativeTakeMortalObs(handle: Long): FloatArray?
     external fun nativeSubmitMortalOutput(handle: Long, va: FloatArray): String
+    external fun nativeTakeReachObs(handle: Long): FloatArray?
+    external fun nativeSubmitReachOutput(handle: Long, va: FloatArray): String
+    external fun nativeBuildMatchGameFrame(
+        handle: Long,
+        modeId: Int,
+        msgId: Int,
+        fallbackVersion: String
+    ): ByteArray?
 }

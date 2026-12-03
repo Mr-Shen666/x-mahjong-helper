@@ -8,6 +8,7 @@
   const maxFrameBytes = 2 * 1024 * 1024;
   let pendingBlobs = 0;
   let nextWsId = 1;
+  const wsRegistry = Object.create(null);
 
   function forwardBinary(wsId, direction, bytes) {
     if (bytes.byteLength <= maxFrameBytes) {
@@ -24,8 +25,35 @@
     return btoa(binary);
   }
 
+  function base64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+
+  function trackUplinkMsgId(wsId, payload) {
+    const entry = wsRegistry[wsId];
+    if (!entry) return;
+    let view = null;
+    if (payload instanceof ArrayBuffer) {
+      view = new Uint8Array(payload);
+    } else if (ArrayBuffer.isView(payload)) {
+      view = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+    }
+    if (view && view.byteLength >= 3 && view[0] === 2) {
+      const msgId = view[1] | (view[2] << 8);
+      if (msgId > entry.maxMsgId) {
+        entry.maxMsgId = msgId;
+      }
+    }
+  }
+
   function forwardFrame(wsId, direction, payload) {
     try {
+      if (direction === 0) trackUplinkMsgId(wsId, payload);
       if (typeof payload === 'string') {
         if (payload.length <= maxFrameBytes) {
           bridge.postMessage(wsId + ':' + direction + 't' + payload);
@@ -48,6 +76,40 @@
     }
   }
 
+  // Helper exposed to Android AutoPlayer for Unity WebGL Lobby matchGame injection
+  window.__akagiLobbyInfo = function (preferredWsId) {
+    let entry = preferredWsId && wsRegistry[preferredWsId];
+    if (!entry || entry.ws.readyState !== NativeWebSocket.OPEN) {
+      const ids = Object.keys(wsRegistry);
+      for (let i = 0; i < ids.length; i++) {
+        const cand = wsRegistry[ids[i]];
+        if (cand && cand.ws.readyState === NativeWebSocket.OPEN) {
+          entry = cand;
+          break;
+        }
+      }
+    }
+    const ver = typeof window.__webglProductVersion === 'string'
+      ? ('web-' + window.__webglProductVersion)
+      : '';
+    if (!entry) return JSON.stringify({ ok: false, ver });
+    const nextMsgId = ((entry.maxMsgId || 1000) + 1) & 0xffff;
+    entry.maxMsgId = nextMsgId;
+    return JSON.stringify({ ok: true, wsId: entry.wsId, nextMsgId, ver });
+  };
+
+  window.__akagiSendBinary = function (wsId, b64) {
+    const entry = wsRegistry[wsId];
+    if (!entry || entry.ws.readyState !== NativeWebSocket.OPEN) return 'ws_closed';
+    try {
+      const bytes = base64ToBytes(b64);
+      entry.origSend(bytes.buffer);
+      return 'sent:' + bytes.byteLength;
+    } catch (e) {
+      return 'err:' + e;
+    }
+  };
+
   function HookedWebSocket(url, protocols) {
     const wsId = nextWsId++;
     const ws =
@@ -56,6 +118,8 @@
         : new NativeWebSocket(url);
 
     const origSend = ws.send.bind(ws);
+    wsRegistry[wsId] = { wsId, ws, origSend, maxMsgId: 0 };
+
     ws.send = function (data) {
       forwardFrame(wsId, 0, data);
       return origSend(data);
@@ -63,6 +127,10 @@
 
     ws.addEventListener('message', function (event) {
       forwardFrame(wsId, 1, event.data);
+    });
+
+    ws.addEventListener('close', function () {
+      delete wsRegistry[wsId];
     });
 
     return ws;

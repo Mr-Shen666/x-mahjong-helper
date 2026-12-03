@@ -15,7 +15,7 @@ use crate::bridge::Direction;
 use crate::config::Platform;
 use crate::session::AkagiSession;
 use jni::objects::{JByteArray, JClass, JFloatArray, JString};
-use jni::sys::{jboolean, jfloatArray, jint, jlong, jstring};
+use jni::sys::{jboolean, jbyteArray, jfloatArray, jint, jlong, jstring};
 use jni::JNIEnv;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
@@ -253,4 +253,95 @@ pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeSubmitMortalOu
         String::new()
     }));
     to_jstring(&env, &res.unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeTakeReachObs(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jfloatArray {
+    if handle == 0 {
+        return std::ptr::null_mut();
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let ptr = unsafe { &*(handle as *const SessionBox) };
+        let obs = ptr
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take_reach_obs());
+        let Some(vec) = obs else {
+            return std::ptr::null_mut();
+        };
+        match env.new_float_array(vec.len() as i32) {
+            Ok(arr) => {
+                if env.set_float_array_region(&arr, 0, &vec).is_ok() {
+                    arr.into_raw()
+                } else {
+                    std::ptr::null_mut()
+                }
+            }
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    res.unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeSubmitReachOutput(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    va: JFloatArray,
+) -> jstring {
+    if handle == 0 {
+        return to_jstring(&env, "");
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let len = match env.get_array_length(&va) {
+            Ok(l) if l > 0 => l as usize,
+            _ => return String::new(),
+        };
+        let mut buf = vec![0.0_f32; len];
+        if env.get_float_array_region(&va, 0, &mut buf).is_err() {
+            return String::new();
+        }
+        let ptr = unsafe { &*(handle as *const SessionBox) };
+        if let Ok(mut guard) = ptr.lock() {
+            return guard.submit_reach_output(&buf);
+        }
+        String::new()
+    }));
+    to_jstring(&env, &res.unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_akagi_android_jni_AkagiCore_nativeBuildMatchGameFrame(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    mode_id: jint,
+    msg_id: jint,
+    fallback_version: JString,
+) -> jbyteArray {
+    if handle == 0 {
+        return std::ptr::null_mut();
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let ver: String = env
+            .get_string(&fallback_version)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        let ptr = unsafe { &*(handle as *const SessionBox) };
+        let frame = ptr.lock().ok().map(|guard| {
+            guard.build_match_game_frame(mode_id.max(0) as u32, (msg_id & 0xffff) as u16, &ver)
+        });
+        let Some(bytes) = frame else {
+            return std::ptr::null_mut();
+        };
+        env.byte_array_from_slice(&bytes)
+            .map(|a| a.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }));
+    res.unwrap_or(std::ptr::null_mut())
 }
