@@ -3,8 +3,21 @@ name: Build X麻将助手 Android APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional tag to create and publish a GitHub Release (e.g. v1.1.0)'
+        required: false
+        default: ''
+      release_notes:
+        description: 'Optional release notes markdown'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -86,3 +99,24 @@ jobs:
           name: x-mahjong-helper-apk
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          APK_SRC=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
+          APK_OUT="X-Mahjong-Helper-${TAG}.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_OUT" --clobber
+          else
+            if [ -n "$INPUT_NOTES" ]; then
+              gh release create "$TAG" "$APK_OUT" --title "X麻将助手 ${TAG}" --notes "$INPUT_NOTES"
+            else
+              gh release create "$TAG" "$APK_OUT" --title "X麻将助手 ${TAG}" --generate-notes
+            fi
+          fi
