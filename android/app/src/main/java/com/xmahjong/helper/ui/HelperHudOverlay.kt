@@ -654,7 +654,7 @@ private fun CollapsedTenpaiPointsPanel(
                 modifier = Modifier.width(50.dp)
             )
             Text(
-                text = "自摸",
+                text = "自摸合计",
                 color = Color(0xFF94A3B8),
                 fontSize = 9.sp,
                 fontWeight = FontWeight.SemiBold,

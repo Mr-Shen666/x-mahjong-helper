@@ -21,22 +21,28 @@ pub fn estimate(
     meld_discards_at: &[usize],
     tedashi_count: usize,
 ) -> f64 {
-    let opened: Vec<&Meld34> = melds
+    let opened = melds
         .iter()
         .filter(|m| !matches!(m.kind, Meld34Kind::Ankan))
-        .collect();
-    let is_open = !opened.is_empty();
-    if !is_open {
+        .count();
+    let _ = meld_discards_at; // already pre-computed by caller.
+    estimate_from_counts(opened, discard_count, tedashi_count)
+}
+
+pub(crate) fn estimate_from_counts(
+    opened: usize,
+    discard_count: usize,
+    tedashi_count: usize,
+) -> f64 {
+    if opened == 0 {
         // Damaten heuristic — closer to "turn count" early on.
         return discard_count as f64;
     }
-    if opened.len() >= 4 {
+    if opened >= 4 {
         return 100.0;
     }
 
-    // Decide the table row from the last tedashi-after-call window.
-    let _ = meld_discards_at; // already pre-computed by caller.
-    tenpai::rate(opened.len(), discard_count, tedashi_count)
+    tenpai::rate(opened, discard_count, tedashi_count)
 }
 
 #[cfg(test)]

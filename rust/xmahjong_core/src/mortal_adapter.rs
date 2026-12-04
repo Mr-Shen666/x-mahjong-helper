@@ -16,7 +16,7 @@ const DISPLAY_TEMP: f32 = 0.10;
 pub struct MortalAdapter {
     state: PlayerState,
     seat: u8,
-    pending_obs: Option<Vec<f32>>,
+    pending_decision: bool,
     last_mask: [bool; ACTION_SPACE],
     pending_reach_obs: Option<(Vec<f32>, [bool; ACTION_SPACE])>,
 }
@@ -27,7 +27,7 @@ impl MortalAdapter {
         Self {
             state: PlayerState::new(seat),
             seat,
-            pending_obs: None,
+            pending_decision: false,
             last_mask: [false; ACTION_SPACE],
             pending_reach_obs: None,
         }
@@ -38,7 +38,7 @@ impl MortalAdapter {
     }
 
     /// Feed an Akagi `MjaiEvent` into Mortal's `PlayerState`.
-    /// Returns `true` if Mortal has a new decision point ready for ONNX inference.
+    /// Returns true when Mortal has a new decision for this seat.
     pub fn feed(&mut self, ev: &MjaiEvent) -> bool {
         let Some(mortal_ev) = convert_to_mortal_event(ev) else {
             return false;
@@ -46,39 +46,49 @@ impl MortalAdapter {
 
         self.pending_reach_obs = None;
 
-        match self.state.update(&mortal_ev) {
-            Ok(cans) => {
-                if cans.can_act() {
-                    let (obs, mask) = self.state.encode_obs(4, false);
-                    let mut mask_arr = [false; ACTION_SPACE];
-                    for (i, &b) in mask.iter().take(ACTION_SPACE).enumerate() {
-                        mask_arr[i] = b;
-                    }
-                    let obs_flat = obs
-                        .as_slice()
-                        .map(|s| s.to_vec())
-                        .unwrap_or_else(|| obs.iter().copied().collect());
-                    self.pending_obs = Some(obs_flat);
-                    self.last_mask = mask_arr;
-                    true
-                } else {
-                    self.pending_obs = None;
-                    false
-                }
-            }
+        self.pending_decision = match self.state.update(&mortal_ev) {
+            Ok(cans) => cans.can_act(),
             Err(e) => {
                 debug!("mortal PlayerState::update skipped event: {e:#}");
                 false
             }
+        };
+        if self.pending_decision {
+            self.last_mask = self.state.action_mask(false);
         }
+        self.pending_decision
+    }
+
+    /// Resolve the surviving decision after all events in the frame have been applied.
+    pub fn take_forced_candidate(&mut self) -> Option<BotCandidateUi> {
+        if !self.pending_decision {
+            return None;
+        }
+        let mut allowed = self.last_mask.iter().enumerate().filter(|(_, ok)| **ok);
+        let (idx, _) = allowed.next()?;
+        // Reach includes a discard choice, which may need a second inference.
+        if allowed.next().is_some() || idx == 37 {
+            return None;
+        }
+        self.pending_decision = false;
+        Some(self.action_idx_to_ui(idx, 100.0, &[]))
     }
 
     pub fn has_pending_obs(&self) -> bool {
-        self.pending_obs.is_some()
+        self.pending_decision
     }
 
     pub fn take_pending_obs(&mut self) -> Option<Vec<f32>> {
-        self.pending_obs.take()
+        if !std::mem::take(&mut self.pending_decision) {
+            return None;
+        }
+        // Simple2DArray builds the observation in a contiguous row-major Vec.
+        Some(
+            self.state
+                .encode_features(4, false)
+                .into_raw_vec_and_offset()
+                .0,
+        )
     }
 
     pub fn has_pending_reach_obs(&self) -> bool {
@@ -87,6 +97,15 @@ impl MortalAdapter {
 
     pub fn take_pending_reach_obs(&mut self) -> Option<Vec<f32>> {
         self.pending_reach_obs.as_ref().map(|(obs, _)| obs.clone())
+    }
+
+    pub fn can_win(&self, tsumo: bool) -> bool {
+        let cans = self.state.last_cans();
+        if tsumo {
+            cans.can_tsumo_agari
+        } else {
+            cans.can_ron_agari
+        }
     }
 
     pub fn is_furiten(&self) -> bool {

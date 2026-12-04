@@ -155,6 +155,26 @@ fn default_num_players() -> u8 {
 }
 
 impl GameStateSnapshot {
+    /// An opponent's draw changes the turn and concealed tile counts. Reuse the
+    /// public rivers and melds, which grow costly to reconstruct late in a hand.
+    pub(crate) fn update_opponent_draw(&mut self, s: &GameState) {
+        self.current_player = s.current_player;
+        self.turn_count = s.turn_count;
+        self.phase = s.phase.into();
+        for p in &mut self.players {
+            let drawing = p.seat == s.current_player;
+            if Some(p.seat) != self.our_seat {
+                let count = (13 + usize::from(drawing)).saturating_sub(3 * p.melds.len());
+                p.tehai.resize_with(count, || "?".to_owned());
+            }
+            p.drawn_tile = if drawing {
+                s.drawn_tile.map(tid_to_mjai)
+            } else {
+                None
+            };
+        }
+    }
+
     /// Build a snapshot from a 4-player engine state. `our_seat` is threaded
     /// in by the tracker — see [`crate::game_state::tracker`].
     pub fn from_state(s: &GameState, our_seat: Option<u8>) -> Self {

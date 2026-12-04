@@ -30,7 +30,8 @@ class MortalOnnxRunner(context: Context) : AutoCloseable {
             val modelFile = ensureModelFile(context, ASSET_NAME)
             OrtSession.SessionOptions().use { options ->
                 options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                options.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
+                options.setIntraOpNumThreads(2)
+                options.addConfigEntry("session.intra_op.allow_spinning", "0")
                 session = env.createSession(modelFile.absolutePath, options)
             }
             Log.i(TAG, "Loaded Mortal ONNX model: ${modelFile.absolutePath}")

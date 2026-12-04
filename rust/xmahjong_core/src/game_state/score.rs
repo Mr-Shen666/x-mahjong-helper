@@ -388,23 +388,90 @@ fn majsoul_yakuman_multiplier(
     ym.max(1)
 }
 
-/// Evaluate every tenpai wait tile's exact Ron & Tsumo points for `seat` under
-/// Mahjong Soul CN 4-player rules (including red-5 vs normal-5 point differences,
-/// honba, dealer multiplier, riichi / double riichi, and double yakuman).
-pub fn evaluate_tenpai_waits_majsoul_4p(
+/// Extra yaku known for the tile currently offered for a win. Other wait rows
+/// continue to describe ordinary wins after the projected discard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OfferedWin {
+    pub tile: String,
+    pub tsumo: bool,
+    pub ippatsu: bool,
+    pub last_tile: bool,
+    pub kan: bool,
+    pub first_turn: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WaitRules {
+    pub riichi: bool,
+    pub double_riichi: bool,
+    pub ippatsu: bool,
+    pub offered: Option<OfferedWin>,
+}
+
+#[derive(PartialEq, Eq)]
+struct WaitScoreKey {
+    hand: Vec<String>,
+    melds: Vec<MeldSnapshot>,
+    dora: Vec<String>,
+    seat_wind: u8,
+    round_wind: String,
+    honba: u8,
+    rules: WaitRules,
+}
+
+#[derive(Default)]
+pub(crate) struct WaitScoreCache {
+    scores: Option<(WaitScoreKey, Vec<TenpaiWaitPoint>)>,
+}
+
+impl WaitScoreCache {
+    pub fn evaluate(
+        &mut self,
+        snap: &GameStateSnapshot,
+        seat: u8,
+        hand: &[String],
+        rules: WaitRules,
+    ) -> Vec<TenpaiWaitPoint> {
+        let Some(player) = snap.players.get(seat as usize) else {
+            return Vec::new();
+        };
+        let seat_wind = (seat + 4 - snap.oya) % 4;
+        let valid = self.scores.as_ref().is_some_and(|(key, _)| {
+            key.hand == hand
+                && key.melds == player.melds
+                && key.dora == snap.dora_markers
+                && key.seat_wind == seat_wind
+                && key.round_wind == snap.bakaze
+                && key.honba == snap.honba
+                && key.rules == rules
+        });
+        if !valid {
+            let key = WaitScoreKey {
+                hand: hand.to_vec(),
+                melds: player.melds.clone(),
+                dora: snap.dora_markers.clone(),
+                seat_wind,
+                round_wind: snap.bakaze.clone(),
+                honba: snap.honba,
+                rules,
+            };
+            let rows = score_waits(&key);
+            self.scores = Some((key, rows));
+        }
+        let (key, rows) = self.scores.as_ref().unwrap();
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        visible_waits(snap, seat, rows, key.rules.offered.as_ref())
+    }
+}
+
+fn visible_waits(
     snap: &GameStateSnapshot,
     seat: u8,
-    hand_13_mjai: &[String],
-    assume_riichi: bool,
-    assume_double_riichi: bool,
+    rows: &[TenpaiWaitPoint],
+    offered: Option<&OfferedWin>,
 ) -> Vec<TenpaiWaitPoint> {
-    let Some(our_player) = snap.players.get(seat as usize) else {
-        return Vec::new();
-    };
-    if hand_13_mjai.len() % 3 != 1 {
-        return Vec::new();
-    }
-
     // 1. Count all visible physical tiles on the table (zero double-counting).
     let mut visible_34 = [0u8; 34];
     let mut visible_aka = [false; 3];
@@ -417,7 +484,7 @@ pub fn evaluate_tenpai_waits_majsoul_4p(
         }
     };
 
-    for t in &our_player.tehai {
+    for t in &snap.players[seat as usize].tehai {
         mark_visible(t);
     }
     for p in &snap.players {
@@ -436,11 +503,54 @@ pub fn evaluate_tenpai_waits_majsoul_4p(
         mark_visible(d);
     }
 
-    let mut left_34 = [0u8; 34];
-    for i in 0..34 {
-        left_34[i] = 4u8.saturating_sub(visible_34[i]);
-    }
+    rows.iter()
+        .filter_map(|row| {
+            let (idx, red) = mjai_to_tid34_and_aka(&row.tile)?;
+            let left = 4u8.saturating_sub(visible_34[idx as usize]);
+            let mut remaining = left;
+            if matches!(idx, 4 | 13 | 22) {
+                let red_left = u8::from(left > 0 && !visible_aka[(idx / 9) as usize]);
+                remaining = if red { red_left } else { left - red_left };
+                // Keep the winning five visible even once its last copy is on the table.
+                if remaining == 0
+                    && (red || left > 0)
+                    && !offered.is_some_and(|win| win.tile == row.tile)
+                {
+                    return None;
+                }
+            }
+            Some(TenpaiWaitPoint {
+                left: remaining,
+                ..row.clone()
+            })
+        })
+        .collect()
+}
 
+pub fn evaluate_tenpai_waits_majsoul_4p(
+    snap: &GameStateSnapshot,
+    seat: u8,
+    hand_13_mjai: &[String],
+    assume_riichi: bool,
+    assume_double_riichi: bool,
+) -> Vec<TenpaiWaitPoint> {
+    WaitScoreCache::default().evaluate(
+        snap,
+        seat,
+        hand_13_mjai,
+        WaitRules {
+            riichi: assume_riichi,
+            double_riichi: assume_double_riichi,
+            ..Default::default()
+        },
+    )
+}
+
+fn score_waits(key: &WaitScoreKey) -> Vec<TenpaiWaitPoint> {
+    let hand_13_mjai = &key.hand;
+    if hand_13_mjai.len() % 3 != 1 {
+        return Vec::new();
+    }
     // 2. Build 136-space hand + melds with exact aka-dora offsets (16/52/88).
     let mut next_non_aka_off = [0u8; 34];
     next_non_aka_off[4] = 1;
@@ -460,8 +570,8 @@ pub fn evaluate_tenpai_waits_majsoul_4p(
         hand_136.push(id136);
     }
 
-    let mut ri_melds = Vec::with_capacity(our_player.melds.len());
-    for m in &our_player.melds {
+    let mut ri_melds = Vec::with_capacity(key.melds.len());
+    for m in &key.melds {
         let Some(rm) = snapshot_meld_to_ri(m, &mut next_non_aka_off) else {
             return Vec::new();
         };
@@ -469,14 +579,11 @@ pub fn evaluate_tenpai_waits_majsoul_4p(
     }
 
     let evaluator = HandEvaluator::new(hand_136, ri_melds);
-    if !evaluator.is_tenpai() {
-        return Vec::new();
-    }
 
     let mut wait_34s: Vec<u8> = evaluator
         .get_waits_u8()
         .into_iter()
-        .filter(|&t| (t as usize) < 34 && closed_13[t as usize] < 4)
+        .filter(|&t| (t as usize) < 34 && evaluator.full_hand.counts[t as usize] < 4)
         .collect();
     wait_34s.sort_unstable();
     wait_34s.dedup();
@@ -484,26 +591,31 @@ pub fn evaluate_tenpai_waits_majsoul_4p(
         return Vec::new();
     }
 
-    let dora_ind_136: Vec<u8> = snap
-        .dora_markers
+    let dora_ind_136: Vec<u8> = key
+        .dora
         .iter()
         .filter_map(|s| mjai_to_tid34_and_aka(s).map(|(idx, _)| idx * 4 + 1))
         .collect();
 
-    let is_menzen = our_player
-        .melds
-        .iter()
-        .all(|m| matches!(m.kind, MeldKind::Ankan));
-    let is_oya = seat == snap.oya;
-    let player_wind = Wind::from((seat + 4 - snap.oya) % 4);
-    let round_wind = wind_from_bakaze(&snap.bakaze);
-    let honba = snap.honba as u32;
+    let is_menzen = key.melds.iter().all(|m| matches!(m.kind, MeldKind::Ankan));
+    let is_oya = key.seat_wind == 0;
+    let player_wind = Wind::from(key.seat_wind);
+    let round_wind = wind_from_bakaze(&key.round_wind);
+    let honba = key.honba as u32;
 
     let score_probe = |win_136: u8, win_34: u8| -> (Option<u32>, Option<u32>) {
+        let offered = key.rules.offered.as_ref().filter(|w| {
+            mjai_to_tid34_and_aka(&w.tile) == Some((win_34, matches!(win_136, 16 | 52 | 88)))
+        });
+        let ron = offered.filter(|w| !w.tsumo);
+        let tsumo = offered.filter(|w| w.tsumo);
         let cond_ron = Conditions {
             tsumo: false,
-            riichi: is_menzen && assume_riichi,
-            double_riichi: is_menzen && assume_double_riichi,
+            ippatsu: key.rules.ippatsu || ron.is_some_and(|w| w.ippatsu),
+            houtei: ron.is_some_and(|w| w.last_tile && !w.kan),
+            chankan: ron.is_some_and(|w| w.kan),
+            riichi: is_menzen && key.rules.riichi,
+            double_riichi: is_menzen && key.rules.double_riichi,
             player_wind,
             round_wind,
             honba,
@@ -518,7 +630,7 @@ pub fn evaluate_tenpai_waits_majsoul_4p(
         );
         let ron_pt = if res_ron.is_win {
             if res_ron.yakuman {
-                let ym = majsoul_yakuman_multiplier(&closed_13, &our_player.melds, win_34, false, false);
+                let ym = majsoul_yakuman_multiplier(&closed_13, &key.melds, win_34, false, false);
                 let base = if is_oya { 48_000 } else { 32_000 };
                 Some(base * ym + 300 * honba)
             } else {
@@ -530,8 +642,12 @@ pub fn evaluate_tenpai_waits_majsoul_4p(
 
         let cond_tsumo = Conditions {
             tsumo: true,
-            riichi: is_menzen && assume_riichi,
-            double_riichi: is_menzen && assume_double_riichi,
+            ippatsu: key.rules.ippatsu || tsumo.is_some_and(|w| w.ippatsu),
+            haitei: tsumo.is_some_and(|w| w.last_tile && !w.kan),
+            rinshan: tsumo.is_some_and(|w| w.kan),
+            tsumo_first_turn: tsumo.is_some_and(|w| w.first_turn),
+            riichi: is_menzen && key.rules.riichi,
+            double_riichi: is_menzen && key.rules.double_riichi,
             player_wind,
             round_wind,
             honba,
@@ -548,10 +664,10 @@ pub fn evaluate_tenpai_waits_majsoul_4p(
             if res_tsumo.yakuman {
                 let ym = majsoul_yakuman_multiplier(
                     &closed_13,
-                    &our_player.melds,
+                    &key.melds,
                     win_34,
                     true,
-                    false,
+                    tsumo.is_some_and(|w| w.first_turn),
                 );
                 let base = if is_oya { 48_000 } else { 32_000 };
                 Some(base * ym + 300 * honba)
@@ -573,61 +689,22 @@ pub fn evaluate_tenpai_waits_majsoul_4p(
 
     let mut out = Vec::with_capacity(wait_34s.len() + 2);
     for t in wait_34s {
-        if matches!(t, 4 | 13 | 22) {
-            let suit = (t / 9) as usize;
-            let red_name = ["5mr", "5pr", "5sr"][suit];
-            let norm_name = ["5m", "5p", "5s"][suit];
-            let total_left = left_34[t as usize];
-            let r_left = if visible_aka[suit] || total_left == 0 {
-                0
-            } else {
-                1
-            };
-            let n_left = total_left.saturating_sub(r_left);
-            let norm_136 = t * 4 + next_non_aka_off[t as usize].min(3).max(1);
-
-            if r_left > 0 && n_left > 0 {
-                let (r_ron, r_tsumo) = score_probe(t * 4, t);
-                out.push(TenpaiWaitPoint {
-                    tile: red_name.to_string(),
-                    left: r_left,
-                    ron_points: r_ron,
-                    tsumo_points: r_tsumo,
-                });
-                let (n_ron, n_tsumo) = score_probe(norm_136, t);
-                out.push(TenpaiWaitPoint {
-                    tile: norm_name.to_string(),
-                    left: n_left,
-                    ron_points: n_ron,
-                    tsumo_points: n_tsumo,
-                });
-            } else if r_left > 0 {
-                let (r_ron, r_tsumo) = score_probe(t * 4, t);
-                out.push(TenpaiWaitPoint {
-                    tile: red_name.to_string(),
-                    left: r_left,
-                    ron_points: r_ron,
-                    tsumo_points: r_tsumo,
-                });
-            } else {
-                let (n_ron, n_tsumo) = score_probe(norm_136, t);
-                out.push(TenpaiWaitPoint {
-                    tile: norm_name.to_string(),
-                    left: n_left,
-                    ron_points: n_ron,
-                    tsumo_points: n_tsumo,
-                });
-            }
-        } else {
-            let norm_136 = t * 4 + next_non_aka_off[t as usize].min(3);
-            let (ron_pt, tsumo_pt) = score_probe(norm_136, t);
+        let mut push = |tile, id| {
+            let (ron_points, tsumo_points) = score_probe(id, t);
             out.push(TenpaiWaitPoint {
-                tile: tid34_to_mjai(t),
-                left: left_34[t as usize],
-                ron_points: ron_pt,
-                tsumo_points: tsumo_pt,
+                tile,
+                left: 0,
+                ron_points,
+                tsumo_points,
             });
+        };
+        if matches!(t, 4 | 13 | 22) {
+            push(format!("{}r", tid34_to_mjai(t)), t * 4);
         }
+        push(
+            tid34_to_mjai(t),
+            t * 4 + next_non_aka_off[t as usize].min(3),
+        );
     }
     out
 }

@@ -78,7 +78,7 @@ fn meld_from_snapshot(m: &MeldSnapshot) -> Result<Meld34> {
 
 /// Convert a player's tehai (mjai strings) to a 34-counts vector and the aka
 /// red-five count.
-fn hand_from_tehai(tehai: &[String]) -> Result<(Counts34, u8)> {
+pub(crate) fn hand_from_tehai(tehai: &[String]) -> Result<(Counts34, u8)> {
     let mut counts = [0u8; TILE_COUNT];
     let mut aka = 0u8;
     for s in tehai {

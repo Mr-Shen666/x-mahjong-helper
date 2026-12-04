@@ -16,7 +16,6 @@ const MAX_NUM_TURNS: usize = 17; // aka the actual practical `MAX_TSUMOS_LEFT`
 struct ObsEncoderContext<'a> {
     state: &'a PlayerState,
     arr: Simple2DArray<34, f32>,
-    mask: Array1<bool>,
     idx: usize,
     at_kan_select: bool,
     version: u32,
@@ -110,18 +109,16 @@ impl<'a> ObsEncoderContext<'a> {
         assert!(version <= MAX_VERSION);
         let shape = obs_shape(version);
         let arr = Simple2DArray::new(shape.0);
-        let mask = Array1::default(ACTION_SPACE);
         Self {
             state,
             arr,
-            mask,
             idx: 0,
             at_kan_select,
             version,
         }
     }
 
-    fn encode_obs(mut self) -> (Array2<f32>, Array1<bool>) {
+    fn encode_features(mut self) -> Array2<f32> {
         let state = self.state;
         let cans = state.last_cans;
 
@@ -416,13 +413,6 @@ impl<'a> ObsEncoderContext<'a> {
             if state.dora_factor[tile.deaka().as_usize()] > 0 {
                 self.arr.fill(self.idx + 2, 1.);
             }
-
-            // pass
-            if !self.at_kan_select {
-                self.mask[ACTION_SPACE - 1] = true;
-            } else if cans.can_daiminkan {
-                self.mask[tile_id] = true;
-            }
         }
         self.idx += 3;
 
@@ -440,9 +430,6 @@ impl<'a> ObsEncoderContext<'a> {
                         _ => t,
                     };
                     self.arr.assign(self.idx, deaka_t, 1.);
-                    if !self.at_kan_select {
-                        self.mask[t] = true;
-                    }
                 });
 
             state
@@ -475,57 +462,33 @@ impl<'a> ObsEncoderContext<'a> {
 
         if cans.can_riichi {
             self.arr.fill(self.idx, 1.);
-            if !self.at_kan_select {
-                self.mask[37] = true;
-            }
         }
         self.idx += 1;
 
         if cans.can_chi_low {
             self.arr.fill(self.idx, 1.);
-            if !self.at_kan_select {
-                self.mask[38] = true;
-            }
         }
         if cans.can_chi_mid {
             self.arr.fill(self.idx + 1, 1.);
-            if !self.at_kan_select {
-                self.mask[39] = true;
-            }
         }
         if cans.can_chi_high {
             self.arr.fill(self.idx + 2, 1.);
-            if !self.at_kan_select {
-                self.mask[40] = true;
-            }
         }
         self.idx += 3;
 
         if cans.can_pon {
             self.arr.fill(self.idx, 1.);
-            if !self.at_kan_select {
-                self.mask[41] = true;
-            }
         }
         self.idx += 1;
 
         if cans.can_daiminkan {
             self.arr.fill(self.idx, 1.);
-            if !self.at_kan_select {
-                self.mask[42] = true;
-            }
         }
         self.idx += 1;
 
         if cans.can_ankan {
             for tile in state.ankan_candidates {
                 self.arr.assign(self.idx, tile.as_usize(), 1.);
-                if self.at_kan_select {
-                    self.mask[tile.as_usize()] = true;
-                }
-            }
-            if !self.at_kan_select {
-                self.mask[42] = true;
             }
         }
         self.idx += 1;
@@ -533,29 +496,17 @@ impl<'a> ObsEncoderContext<'a> {
         if cans.can_kakan {
             for tile in state.kakan_candidates {
                 self.arr.assign(self.idx, tile.as_usize(), 1.);
-                if self.at_kan_select {
-                    self.mask[tile.as_usize()] = true;
-                }
-            }
-            if !self.at_kan_select {
-                self.mask[42] = true;
             }
         }
         self.idx += 1;
 
         if cans.can_agari() {
             self.arr.fill(self.idx, 1.);
-            if !self.at_kan_select {
-                self.mask[43] = true;
-            }
         }
         self.idx += 1;
 
         if cans.can_ryukyoku {
             self.arr.fill(self.idx, 1.);
-            if !self.at_kan_select {
-                self.mask[44] = true;
-            }
         }
         self.idx += 1;
 
@@ -624,7 +575,7 @@ impl<'a> ObsEncoderContext<'a> {
         assert_eq!(self.idx, self.arr.rows());
         let arr = self.arr.build();
         debug_assert!(arr.iter().all(|&v| (0. ..=1.).contains(&v)));
-        (arr, self.mask)
+        arr
     }
 
     fn encode_ev(&mut self, value: f32) {
@@ -773,9 +724,55 @@ impl<'a> ObsEncoderContext<'a> {
 
 
 impl PlayerState {
-    /// Returns `(obs, mask)`
+    /// Legal model actions, available before building the expensive v4 observation.
+    pub fn action_mask(&self, at_kan_select: bool) -> [bool; ACTION_SPACE] {
+        let cans = self.last_cans;
+        let mut mask = [false; ACTION_SPACE];
+        if at_kan_select {
+            if cans.can_daiminkan {
+                if let Some(tile) = self.last_kawa_tile {
+                    mask[tile.deaka().as_usize()] = true;
+                }
+            }
+            if cans.can_ankan {
+                for tile in self.ankan_candidates() {
+                    mask[tile.as_usize()] = true;
+                }
+            }
+            if cans.can_kakan {
+                for tile in self.kakan_candidates() {
+                    mask[tile.as_usize()] = true;
+                }
+            }
+        } else {
+            if cans.can_discard {
+                mask[..37].copy_from_slice(&self.discard_candidates_aka());
+            }
+            mask[37..].copy_from_slice(&[
+                cans.can_riichi,
+                cans.can_chi_low,
+                cans.can_chi_mid,
+                cans.can_chi_high,
+                cans.can_pon,
+                cans.can_kan(),
+                cans.can_agari(),
+                cans.can_ryukyoku,
+                cans.can_pass(),
+            ]);
+        }
+        mask
+    }
+
+    pub fn encode_features(&self, version: u32, at_kan_select: bool) -> Array2<f32> {
+        ObsEncoderContext::new(self, version, at_kan_select).encode_features()
+    }
+
+    /// Returns (obs, mask).
     #[must_use]
     pub fn encode_obs(&self, version: u32, at_kan_select: bool) -> (Array2<f32>, Array1<bool>) {
-        ObsEncoderContext::new(self, version, at_kan_select).encode_obs()
+        (
+            self.encode_features(version, at_kan_select),
+            Array1::from_vec(self.action_mask(at_kan_select).to_vec()),
+        )
     }
 }

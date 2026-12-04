@@ -1,10 +1,12 @@
-use crate::analysis::{snapshot_adapter::to_player_info, tenpai_rate};
+use crate::analysis::{
+    shanten::shanten_from_counts, snapshot_adapter::hand_from_tehai, tenpai_rate,
+};
 use crate::bridge::{Bridge, Direction, MajsoulBridge};
 use crate::config::Platform;
 use crate::game_state::{
     convert,
-    score::evaluate_tenpai_waits_majsoul_4p,
-    snapshot::GameStateSnapshot,
+    score::{OfferedWin, WaitRules, WaitScoreCache},
+    snapshot::{GameStateSnapshot, MeldKind},
     tracker::GameTracker,
 };
 use crate::mortal_adapter::MortalAdapter;
@@ -97,6 +99,8 @@ pub struct HelperSession {
     mortal_enabled: bool,
     model_name: String,
     last_snapshot: Option<GameStateSnapshot>,
+    wait_cache: std::cell::RefCell<WaitScoreCache>,
+    offered_win: Option<OfferedWin>,
     last_shanten: Option<i8>,
     last_opp_tenpai: Vec<(u8, bool, f64)>,
     last_candidates: Vec<BotCandidateUi>,
@@ -121,6 +125,8 @@ impl HelperSession {
             mortal_enabled: true,
             model_name: "style_reach_high".to_string(),
             last_snapshot: None,
+            wait_cache: Default::default(),
+            offered_win: None,
             last_shanten: None,
             last_opp_tenpai: Vec::new(),
             last_candidates: Vec::new(),
@@ -238,6 +244,8 @@ impl HelperSession {
     pub fn reset(&mut self) {
         self.bridges.clear();
         self.tracker = GameTracker::new();
+        self.wait_cache = Default::default();
+        self.offered_win = None;
         self.bot = None;
         self.mortal = None;
         self.last_snapshot = None;
@@ -266,23 +274,49 @@ impl HelperSession {
         };
 
         // Capture Lobby WS id, client_version_string, and exact Majsoul wire operation_list
-        if let Some(ref pf) = parsed.parsed {
-            self.observe_parsed_frame(ws_id, pf);
-        }
+        let wire_win = parsed
+            .parsed
+            .as_ref()
+            .and_then(|pf| self.observe_parsed_frame(ws_id, pf));
 
         if parsed.events.is_empty() {
             return false;
         }
 
-        let mut changed = false;
+        let opponent_draw_only = parsed.events.len() == 1
+            && matches!(
+                &parsed.events[0], MjaiEvent::Tsumo { actor, .. }
+                    if self.tracker.our_seat().is_some_and(|seat| seat != *actor)
+            );
+        let mut refresh = false;
         for ev in parsed.events {
-            self.process_mjai_event(ev);
-            changed = true;
+            refresh = self.process_mjai_event(ev, wire_win);
         }
-        changed
+        if let Some(candidate) = self.mortal.as_mut().and_then(|m| m.take_forced_candidate()) {
+            self.last_candidates = vec![candidate];
+            annotate_call_options(&self.wire_ops, &mut self.last_candidates);
+            self.last_forced = true;
+            self.decision_seq = self.decision_seq.wrapping_add(1);
+        }
+        if opponent_draw_only {
+            if let (Some(snapshot), Some(state)) =
+                (self.last_snapshot.as_mut(), self.tracker.state())
+            {
+                snapshot.update_opponent_draw(state);
+                return true;
+            }
+        }
+        if refresh {
+            self.refresh_snapshot();
+        }
+        true
     }
 
-    fn observe_parsed_frame(&mut self, ws_id: u32, pf: &crate::schema::ParsedFrame) {
+    fn observe_parsed_frame(
+        &mut self,
+        ws_id: u32,
+        pf: &crate::schema::ParsedFrame,
+    ) -> Option<bool> {
         if pf.method.starts_with(".lq.Lobby.") {
             self.lobby_ws_id = Some(ws_id);
             if let Some(ver) = pf
@@ -339,20 +373,34 @@ impl HelperSession {
                             });
                         }
                     }
+                    let win = parsed_ops.iter().find_map(|op| match op.op_name.as_str() {
+                        "zimo" => Some(true),
+                        "ron" => Some(false),
+                        _ => None,
+                    });
                     self.wire_ops = parsed_ops;
+                    return win;
                 }
             }
         }
+        None
     }
 
-    fn process_mjai_event(&mut self, ev: MjaiEvent) {
+    fn process_mjai_event(&mut self, ev: MjaiEvent, wire_win: Option<bool>) -> bool {
         self.events_seen += 1;
+        let was_ippatsu = self
+            .tracker
+            .our_seat()
+            .and_then(|seat| self.tracker.state()?.players.get(seat as usize))
+            .is_some_and(|p| p.ippatsu_cycle);
+        self.offered_win = None;
 
         // Initialise or reset the AI engine on StartGame (4-player Mahjong Soul CN only).
         if let MjaiEvent::StartGame {
             id, num_players, ..
         } = &ev
         {
+            self.wait_cache = Default::default();
             self.last_candidates.clear();
             self.last_forced = false;
             self.last_shanten = None;
@@ -366,7 +414,7 @@ impl HelperSession {
                 self.last_snapshot = None;
                 self.status = "仅支持四人麻将".to_string();
                 let _ = self.tracker.handle(&ev);
-                return;
+                return false;
             }
 
             if let Some(seat) = *id {
@@ -408,6 +456,7 @@ impl HelperSession {
         }
 
         if let MjaiEvent::StartKyoku { num_players, .. } = &ev {
+            self.wait_cache = Default::default();
             self.last_candidates.clear();
             self.last_forced = false;
             self.game_ended = false;
@@ -416,7 +465,7 @@ impl HelperSession {
                 self.bot = None;
                 self.last_snapshot = None;
                 self.status = "仅支持四人麻将".to_string();
-                return;
+                return false;
             }
         }
 
@@ -426,41 +475,34 @@ impl HelperSession {
         }
 
         // 1b. Mid-game reconnect / resume guard (4p only)
-        if matches!(ev, MjaiEvent::StartKyoku { .. })
-            && self.mortal.is_none()
-            && self.bot.is_none()
+        if matches!(ev, MjaiEvent::StartKyoku { .. }) && self.mortal.is_none() && self.bot.is_none()
         {
-            if let Some(snap) = self.tracker.snapshot() {
-                if snap.num_players == 4 {
-                    if let Some(seat) = snap.our_seat {
-                        if self.mortal_enabled {
-                            let mut adapter = MortalAdapter::new(seat);
-                            let synth = MjaiEvent::StartGame {
-                                names: vec![String::new(); 4],
-                                kyoku_first: None,
-                                aka_flag: Some(true),
-                                id: Some(seat),
-                                num_players: 4,
-                                game_meta: None,
-                            };
-                            adapter.feed(&synth);
-                            self.mortal = Some(adapter);
-                            self.model_name = "style_reach_high".to_string();
-                            self.status = format!("Mortal 已自动恢复 (座位{seat})");
-                        } else if let Ok(engine) = native_bot::defaults::engine(4, seat) {
-                            self.bot = Some(engine);
-                            self.model_name = "xmh-native4p".to_string();
-                            self.status = format!("内置模型已自动恢复 (座位{seat})");
-                        }
-                    }
+            if let Some(seat) = self.tracker.our_seat() {
+                if self.mortal_enabled {
+                    let mut adapter = MortalAdapter::new(seat);
+                    let synth = MjaiEvent::StartGame {
+                        names: vec![String::new(); 4],
+                        kyoku_first: None,
+                        aka_flag: Some(true),
+                        id: Some(seat),
+                        num_players: 4,
+                        game_meta: None,
+                    };
+                    adapter.feed(&synth);
+                    self.mortal = Some(adapter);
+                    self.model_name = "style_reach_high".to_string();
+                    self.status = format!("Mortal 已自动恢复 (座位{seat})");
+                } else if let Ok(engine) = native_bot::defaults::engine(4, seat) {
+                    self.bot = Some(engine);
+                    self.model_name = "xmh-native4p".to_string();
+                    self.status = format!("内置模型已自动恢复 (座位{seat})");
                 }
             }
         }
 
         // 2a. Feed Mortal v4 adapter (4p)
         if let Some(mortal) = self.mortal.as_mut() {
-            let needs_infer = mortal.feed(&ev);
-            if needs_infer {
+            if mortal.feed(&ev) {
                 // Clear stale candidates immediately so HUD never flickers old recommendations
                 self.last_candidates.clear();
                 self.last_forced = false;
@@ -471,6 +513,7 @@ impl HelperSession {
             }
         }
 
+        let mut native_win = false;
         // 2b. Feed 4p fallback engine if active
         if self.bot.is_some() {
             if let Ok(Some(ri_ev)) = convert::to_riichienv(&ev) {
@@ -484,6 +527,7 @@ impl HelperSession {
                                 .into_iter()
                                 .filter_map(|(act, prob)| bot_action_to_ui(act, prob))
                                 .collect();
+                            native_win = cands.iter().any(|c| c.action == "hora");
                             annotate_call_options(&self.wire_ops, &mut cands);
                             self.last_candidates = cands;
                             self.decision_seq = self.decision_seq.wrapping_add(1);
@@ -503,43 +547,102 @@ impl HelperSession {
             }
         }
 
-        // 3. Snapshot + lightweight shanten & opponent tenpai-rate calculation ONLY
-        if let Some(snap) = self.tracker.snapshot() {
-            if let Some(seat) = snap.our_seat {
-                if let Ok(info) = to_player_info(&snap, seat) {
-                    let size = info.hand_size();
-                    if size == 1 {
-                        self.last_shanten = Some(0);
-                    } else if size == 2 {
-                        self.last_shanten = Some(if info.hand.iter().any(|&c| c >= 2) {
-                            -1
-                        } else {
-                            0
-                        });
-                    } else if matches!(size, 4 | 5 | 7 | 8 | 10 | 11 | 13 | 14) {
-                        self.last_shanten = Some(crate::analysis::shanten(&info));
-                    }
-                    self.last_opp_tenpai = info
-                        .opponents
-                        .iter()
-                        .map(|op| {
-                            let tedashi = op.tedashi.iter().filter(|&&b| b).count();
-                            let rate = if op.is_riichi {
-                                100.0
-                            } else {
-                                tenpai_rate::estimate(&op.melds, op.discards.len(), &[], tedashi)
-                            };
-                            (op.seat, op.is_riichi, rate)
-                        })
-                        .collect();
+        let seat = self.tracker.our_seat();
+        if let (Some(seat), Some(state)) = (seat.filter(|&seat| seat < 4), self.tracker.state()) {
+            let offered = match &ev {
+                MjaiEvent::Tsumo { actor, pai } if *actor == seat => {
+                    Some((pai, true, state.is_rinshan_flag))
+                }
+                MjaiEvent::Dahai { actor, pai, .. } if *actor != seat => Some((pai, false, false)),
+                MjaiEvent::Kakan { actor, pai, .. } if *actor != seat => Some((pai, false, true)),
+                MjaiEvent::Ankan { actor, consumed } if *actor != seat => {
+                    Some((&consumed[0], false, true))
+                }
+                _ => None,
+            };
+            if let Some((tile, tsumo, kan)) = offered {
+                let can_win = wire_win == Some(tsumo)
+                    || native_win
+                    || self.mortal.as_ref().is_some_and(|m| m.can_win(tsumo));
+                if can_win {
+                    self.offered_win = Some(OfferedWin {
+                        tile: tile.clone(),
+                        tsumo,
+                        kan,
+                        ippatsu: was_ippatsu,
+                        last_tile: state.wall.drawable_count == 0,
+                        first_turn: tsumo
+                            && state.players[seat as usize].discards.is_empty()
+                            && state.players.iter().all(|p| p.melds.is_empty()),
+                    });
                 }
             }
-            self.last_snapshot = Some(snap);
-        } else {
+        }
+        true
+    }
+
+    fn refresh_snapshot(&mut self) {
+        let Some(snap) = self.tracker.snapshot() else {
             self.last_snapshot = None;
             self.last_shanten = None;
             self.last_opp_tenpai.clear();
+            return;
+        };
+        let prev = self
+            .last_snapshot
+            .as_ref()
+            .filter(|old| old.our_seat == snap.our_seat);
+        if let Some(seat) = snap.our_seat {
+            if let Some(me) = snap.players.get(seat as usize) {
+                if self.last_shanten.is_none()
+                    || prev
+                        .and_then(|p| p.players.get(seat as usize))
+                        .is_none_or(|old| old.tehai != me.tehai)
+                {
+                    self.last_shanten = hand_from_tehai(&me.tehai).ok().and_then(|(hand, _)| {
+                        match me.tehai.len() {
+                            1 => Some(0),
+                            2 => Some(if hand.contains(&2) { -1 } else { 0 }),
+                            size @ (4 | 5 | 7 | 8 | 10 | 11 | 13 | 14) => {
+                                Some(shanten_from_counts(&hand, (size / 3) as u8))
+                            }
+                            _ => None,
+                        }
+                    });
+                }
+            }
+            self.last_opp_tenpai = snap
+                .players
+                .iter()
+                .filter(|p| p.seat != seat)
+                .map(|p| {
+                    if let Some(old) = prev.and_then(|s| s.players.get(p.seat as usize)) {
+                        if p.riichi_declared == old.riichi_declared
+                            && p.river == old.river
+                            && p.melds == old.melds
+                        {
+                            if let Some(&cached) =
+                                self.last_opp_tenpai.iter().find(|x| x.0 == p.seat)
+                            {
+                                return cached;
+                            }
+                        }
+                    }
+                    let rate = if p.riichi_declared {
+                        100.0
+                    } else {
+                        let opened = p.melds.iter().filter(|m| m.kind != MeldKind::Ankan).count();
+                        let tedashi = p.river.iter().filter(|d| d.tedashi).count();
+                        tenpai_rate::estimate_from_counts(opened, p.river.len(), tedashi)
+                    };
+                    (p.seat, p.riichi_declared, rate)
+                })
+                .collect();
+        } else {
+            self.last_shanten = None;
+            self.last_opp_tenpai.clear();
         }
+        self.last_snapshot = Some(snap);
     }
 
     pub fn hud_payload(&self) -> HudPayload {
@@ -623,69 +726,37 @@ impl HelperSession {
             if let (Some(s), Some(seat)) = (snap, our_seat) {
                 if let Some(our_player) = s.players.get(seat as usize) {
                     let tehai = &our_player.tehai;
-                    let mut preview_discard: Option<String> = None;
-                    let raw_waits = if tehai.len() % 3 == 1 {
-                        evaluate_tenpai_waits_majsoul_4p(
-                            s,
-                            seat,
-                            tehai,
-                            our_player.riichi_declared,
-                            our_player.double_riichi,
-                        )
-                    } else if tehai.len() % 3 == 2 {
-                        let top_cand = self.last_candidates.first();
-                        if our_player.riichi_declared
-                            || top_cand.is_some_and(|c| c.action == "hora")
-                        {
-                            if let Some(ref d) = drawn_tile {
-                                let h13 = remove_one_tile(tehai, d);
-                                evaluate_tenpai_waits_majsoul_4p(
-                                    s,
-                                    seat,
-                                    &h13,
-                                    our_player.riichi_declared,
-                                    our_player.double_riichi,
-                                )
-                            } else {
-                                Vec::new()
-                            }
-                        } else if let Some((act, disc)) = top_cand.and_then(|c| {
-                            if matches!(c.action.as_str(), "reach" | "dahai") {
-                                c.tile.as_ref().map(|t| (c.action.as_str(), t.as_str()))
-                            } else {
-                                None
-                            }
-                        }) {
-                            preview_discard = Some(disc.to_string());
-                            let h13 = remove_one_tile(tehai, disc);
-                            let will_riichi = act == "reach";
-                            let will_w_riichi = will_riichi
-                                && our_player.river.is_empty()
-                                && s.players
-                                    .iter()
-                                    .all(|p| p.melds.is_empty() && p.river.is_empty());
-                            evaluate_tenpai_waits_majsoul_4p(
-                                s,
-                                seat,
-                                &h13,
-                                will_riichi,
-                                will_w_riichi,
-                            )
-                        } else if let Some(ref d) = drawn_tile {
-                            let h13 = remove_one_tile(tehai, d);
-                            evaluate_tenpai_waits_majsoul_4p(
-                                s,
-                                seat,
-                                &h13,
-                                our_player.riichi_declared,
-                                our_player.double_riichi,
-                            )
-                        } else {
-                            Vec::new()
-                        }
-                    } else {
-                        Vec::new()
+                    let mut preview_discard = None;
+                    let mut rules = WaitRules {
+                        riichi: our_player.riichi_declared || our_player.riichi_stage,
+                        double_riichi: our_player.double_riichi,
+                        ippatsu: tehai.len() % 3 == 1
+                            && self
+                                .tracker
+                                .state()
+                                .is_some_and(|st| st.players[seat as usize].ippatsu_cycle),
+                        offered: self.offered_win.clone(),
                     };
+                    let mut hand = std::borrow::Cow::Borrowed(tehai.as_slice());
+                    if tehai.len() % 3 == 2 {
+                        let top = self.last_candidates.first();
+                        if !rules.riichi {
+                            if let Some(c) =
+                                top.filter(|c| matches!(c.action.as_str(), "reach" | "dahai"))
+                            {
+                                preview_discard = c.tile.as_deref();
+                                rules.riichi = c.action == "reach";
+                                rules.double_riichi = rules.riichi
+                                    && our_player.river.is_empty()
+                                    && s.players.iter().all(|p| p.melds.is_empty());
+                                rules.offered = None;
+                            }
+                        }
+                        if let Some(d) = preview_discard.or(drawn_tile.as_deref()) {
+                            hand = std::borrow::Cow::Owned(remove_one_tile(tehai, d));
+                        }
+                    }
+                    let raw_waits = self.wait_cache.borrow_mut().evaluate(s, seat, &hand, rules);
 
                     if !raw_waits.is_empty() {
                         let river_furiten = raw_waits.iter().any(|w| {
@@ -694,9 +765,7 @@ impl HelperSession {
                                 .river
                                 .iter()
                                 .any(|d| strip_aka(&d.tile) == w_norm)
-                                || preview_discard
-                                    .as_deref()
-                                    .is_some_and(|pd| strip_aka(pd) == w_norm)
+                                || preview_discard.is_some_and(|pd| strip_aka(pd) == w_norm)
                         });
                         let mortal_furiten = (tehai.len() % 3 == 1 || our_player.riichi_declared)
                             && self.mortal.as_ref().is_some_and(|m| m.is_furiten());
@@ -980,5 +1049,115 @@ fn relative_seat_label(our_seat: Option<u8>, seat: u8) -> String {
         2 => "对家".into(),
         3 => "上家".into(),
         _ => format!("座{seat}"),
+    }
+}
+
+#[cfg(test)]
+mod power_and_scoring_tests {
+    use super::*;
+
+    #[test]
+    fn first_discard_riichi_tracks_live_points_and_forced_draws() {
+        let mut session = HelperSession::new(Platform::Majsoul);
+        let mut hands = vec![vec!["?".to_string(); 13]; 4];
+        hands[1] = [
+            "2m", "3m", "4m", "2p", "3p", "4p", "3s", "4s", "6p", "7p", "8p", "9s", "9s",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let draw = |actor, tile: &str| MjaiEvent::Tsumo {
+            actor,
+            pai: tile.into(),
+        };
+        let discard = |actor, tile: &str| MjaiEvent::Dahai {
+            actor,
+            pai: tile.into(),
+            tsumogiri: true,
+        };
+        let start = MjaiEvent::StartGame {
+            names: vec![String::new(); 4],
+            kyoku_first: None,
+            aka_flag: Some(true),
+            id: Some(1),
+            num_players: 4,
+            game_meta: None,
+        };
+        let round = MjaiEvent::StartKyoku {
+            bakaze: "E".into(),
+            dora_marker: "F".into(),
+            kyoku: 1,
+            honba: 0,
+            kyotaku: 0,
+            oya: 0,
+            scores: vec![25_000; 4],
+            tehais: hands,
+            num_players: 4,
+            catch_up: 0,
+        };
+        for event in [
+            start,
+            round,
+            draw(0, "?"),
+            discard(0, "C"),
+            draw(1, "N"),
+            MjaiEvent::Reach {
+                actor: 1,
+                pai: None,
+            },
+            discard(1, "N"),
+            MjaiEvent::ReachAccepted { actor: 1 },
+        ] {
+            session.process_mjai_event(event, None);
+        }
+        session.refresh_snapshot();
+        let waits = session.hud_payload().waits;
+        let normal = waits.iter().find(|w| w.tile == "5s").unwrap();
+        assert_eq!(
+            (normal.ron_points, normal.tsumo_points),
+            (Some(7700), Some(8000))
+        );
+
+        session.process_mjai_event(draw(2, "?"), None);
+        let state = session.tracker.state().unwrap();
+        session
+            .last_snapshot
+            .as_mut()
+            .unwrap()
+            .update_opponent_draw(state);
+        assert_eq!(session.last_snapshot, session.tracker.snapshot());
+
+        session.process_mjai_event(discard(2, "5sr"), Some(false));
+        session.refresh_snapshot();
+        let waits = session.hud_payload().waits;
+        let red = waits.iter().find(|w| w.tile == "5sr").unwrap();
+        assert_eq!((red.left, red.ron_points), (0, Some(8000)));
+        assert!(session
+            .mortal
+            .as_mut()
+            .unwrap()
+            .take_forced_candidate()
+            .is_none()); // ron or pass
+
+        session.process_mjai_event(draw(1, "5pr"), None);
+        let mortal = session.mortal.as_mut().unwrap();
+        let forced = mortal.take_forced_candidate().unwrap();
+        assert_eq!(
+            (forced.action.as_str(), forced.tile.as_deref()),
+            ("dahai", Some("5pr"))
+        );
+        assert!(forced.tsumogiri);
+        assert_eq!(forced.prob_pct, 100.0);
+        assert!(mortal.take_pending_obs().is_none());
+
+        session.process_mjai_event(discard(1, "5pr"), None);
+        session.refresh_snapshot();
+        let waits = session.hud_payload().waits;
+        let normal = waits.iter().find(|w| w.tile == "5s").unwrap();
+        assert_eq!(
+            (normal.left, normal.ron_points, normal.tsumo_points),
+            (3, Some(3900), Some(5200))
+        );
+        assert!(waits.iter().all(|w| w.tile != "5sr"));
     }
 }

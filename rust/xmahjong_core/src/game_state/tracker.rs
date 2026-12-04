@@ -109,6 +109,24 @@ impl GameTracker {
         };
 
         if let Some(s) = self.state.as_mut() {
+            // MJAI replay does not derive double riichi or the replacement-draw flag.
+            match ev {
+                AkagiEvent::Reach { actor, .. } => {
+                    let uninterrupted = s.players.iter().all(|p| p.melds.is_empty());
+                    if let Some(p) = s.players.get_mut(*actor as usize) {
+                        p.double_riichi_declared = uninterrupted && p.discards.is_empty();
+                    }
+                }
+                AkagiEvent::Ankan { .. }
+                | AkagiEvent::Kakan { .. }
+                | AkagiEvent::Daiminkan { .. } => {
+                    s.is_after_kan = true;
+                }
+                AkagiEvent::Tsumo { .. } => {
+                    s.is_rinshan_flag = std::mem::take(&mut s.is_after_kan);
+                }
+                _ => {}
+            }
             s.apply_mjai_event(ri);
             if let Some((actor, tedashi, was_riichi_commit)) = dahai_patch {
                 if let Some(p) = s.players.get_mut(actor) {
