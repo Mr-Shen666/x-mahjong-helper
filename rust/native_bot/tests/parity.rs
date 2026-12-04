@@ -58,8 +58,3 @@ fn check(model_file: &str, parity_file: &str, num_players: u8) {
 fn parity_4p() {
     check("akagi4p.safetensors", "parity_4p.json", 4);
 }
-
-#[test]
-fn parity_3p() {
-    check("akagi3p.safetensors", "parity_3p.json", 3);
-}

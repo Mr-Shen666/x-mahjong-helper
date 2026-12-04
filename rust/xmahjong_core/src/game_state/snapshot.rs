@@ -15,7 +15,6 @@ use std::collections::HashMap;
 
 use riichienv_core::parser::tid_to_mjai;
 use riichienv_core::state::GameState;
-use riichienv_core::state_3p::GameState3P;
 use riichienv_core::types::{Meld, MeldType};
 use serde::{Deserialize, Serialize};
 
@@ -122,10 +121,6 @@ pub struct PlayerSnapshot {
     pub double_riichi: bool,
     /// Index in `river` of the riichi-committing discard, if any.
     pub riichi_declaration_index: Option<usize>,
-    /// Kita (北抜き / nukidora) tiles set aside this round. 3p only;
-    /// always empty in 4p. mjai tile strings (always `"N"` in practice).
-    #[serde(default)]
-    pub kita_tiles: Vec<String>,
     /// The just-drawn tile, if any. Populated for the active player only.
     #[serde(default)]
     pub drawn_tile: Option<String>,
@@ -195,7 +190,6 @@ impl GameStateSnapshot {
                     riichi_stage: p.riichi_stage,
                     double_riichi: p.double_riichi_declared,
                     riichi_declaration_index: p.riichi_declaration_index,
-                    kita_tiles: Vec::new(),
                     drawn_tile: if i as u8 == s.current_player {
                         s.drawn_tile.map(tid_to_mjai)
                     } else {
@@ -210,71 +204,6 @@ impl GameStateSnapshot {
             // riichienv stores kyoku_idx as 0..3 within the round; mjai
             // protocol reports 1..4. Add 1 for parity with start_kyoku
             // events so frontends don't have to remember the offset.
-            kyoku: s.kyoku_idx + 1,
-            honba: s.honba,
-            kyotaku: s.riichi_sticks,
-            oya: s.oya,
-            current_player: s.current_player,
-            turn_count: s.turn_count,
-            phase: s.phase.into(),
-            is_done: s.is_done,
-            num_players: s.players.len() as u8,
-            players,
-            dora_markers: s
-                .wall
-                .dora_indicators
-                .iter()
-                .copied()
-                .map(tid_to_mjai)
-                .collect(),
-            our_seat,
-        }
-    }
-
-    /// Build a snapshot from a 3-player (sanma) engine state. Mirrors
-    /// `from_state` but populates `PlayerSnapshot.kita_tiles` from the 3p
-    /// engine's per-player kita pool.
-    pub fn from_state_3p(s: &GameState3P, our_seat: Option<u8>) -> Self {
-        let in_wait_act = matches!(s.phase, riichienv_core::action::Phase::WaitAct);
-        let np = s.players.len();
-        let all_melds: Vec<Vec<MeldSnapshot>> = (0..np)
-            .map(|i| s.players[i].melds.iter().map(MeldSnapshot::from).collect())
-            .collect();
-        let mut called_by_seat = called_tiles_by_seat(&all_melds, np);
-        let players: Vec<PlayerSnapshot> = all_melds
-            .into_iter()
-            .enumerate()
-            .map(|(i, melds)| {
-                let p = &s.players[i];
-                let drawing = i as u8 == s.current_player && in_wait_act;
-                let river = build_river(
-                    &p.discards,
-                    &p.discard_from_hand,
-                    &p.discard_is_riichi,
-                    std::mem::take(&mut called_by_seat[i]),
-                );
-                PlayerSnapshot {
-                    seat: i as u8,
-                    tehai: seat_tehai(&p.hand, melds.len(), our_seat == Some(i as u8), drawing),
-                    melds,
-                    river,
-                    score: p.score,
-                    riichi_declared: p.riichi_declared,
-                    riichi_stage: p.riichi_stage,
-                    double_riichi: p.double_riichi_declared,
-                    riichi_declaration_index: p.riichi_declaration_index,
-                    kita_tiles: p.kita_tiles.iter().copied().map(tid_to_mjai).collect(),
-                    drawn_tile: if i as u8 == s.current_player {
-                        s.drawn_tile.map(tid_to_mjai)
-                    } else {
-                        None
-                    },
-                }
-            })
-            .collect();
-
-        Self {
-            bakaze: wind_to_str(s.round_wind).to_string(),
             kyoku: s.kyoku_idx + 1,
             honba: s.honba,
             kyotaku: s.riichi_sticks,

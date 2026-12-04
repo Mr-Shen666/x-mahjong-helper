@@ -53,18 +53,11 @@ pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeGetVersion
 
 #[no_mangle]
 pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeCreateSession(
-    mut env: JNIEnv,
+    _env: JNIEnv,
     _class: JClass,
-    platform: JString,
 ) -> jlong {
     let res = catch_unwind(AssertUnwindSafe(|| {
-        let plat_str: String = env
-            .get_string(&platform)
-            .map(|s| s.into())
-            .unwrap_or_else(|_| "majsoul".to_string());
-        let session = Box::new(Mutex::new(HelperSession::new(Platform::from_str_id(
-            &plat_str,
-        ))));
+        let session = Box::new(Mutex::new(HelperSession::new(Platform::Majsoul)));
         Box::into_raw(session) as jlong
     }));
     res.unwrap_or(0)
@@ -81,28 +74,6 @@ pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeDestroySes
     }
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
         drop(Box::from_raw(handle as *mut SessionBox));
-    }));
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeSwitchPlatform(
-    mut env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-    platform: JString,
-) {
-    if handle == 0 {
-        return;
-    }
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        let plat_str: String = env
-            .get_string(&platform)
-            .map(|s| s.into())
-            .unwrap_or_else(|_| "majsoul".to_string());
-        let ptr = unsafe { &*(handle as *const SessionBox) };
-        if let Ok(mut guard) = ptr.lock() {
-            guard.switch_platform(Platform::from_str_id(&plat_str));
-        }
     }));
 }
 

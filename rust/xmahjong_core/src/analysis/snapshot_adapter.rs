@@ -195,7 +195,6 @@ mod tests {
             riichi_stage: false,
             double_riichi: false,
             riichi_declaration_index: None,
-            kita_tiles: vec![],
             drawn_tile: None,
         };
         GameStateSnapshot {

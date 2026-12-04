@@ -1,5 +1,4 @@
 pub mod budget;
-pub mod tenhou_state;
 pub mod verify;
 
 pub use verify::InputKind;

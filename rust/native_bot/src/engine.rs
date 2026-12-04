@@ -620,48 +620,4 @@ mod tests {
             d.candidates.iter().map(|(a, _)| a).collect::<Vec<_>>()
         );
     }
-
-    /// Regression: `feed_line` must apply the pre-parse `nukidora`→`kita` rename.
-    /// Parsed straight through serde, a Tenhou sanma nukidora becomes
-    /// `MjaiEvent::Other` and is dropped — the engine's kita counts would drift
-    /// silently away from the real table.
-    #[test]
-    fn feed_line_applies_the_nukidora_rename() {
-        let h = r#"["1m","9m","1p","2p","3p","4p","5p","6p","7p","8p","9p","N","N"]"#;
-        let mut eng = crate::defaults::engine(3, 0).expect("bundled 3p weights");
-        assert!(eng.feed_line(r#"{"type":"start_game","names":["a","b","c",""]}"#));
-        assert!(eng.feed_line(&format!(
-            r#"{{"type":"start_kyoku","bakaze":"E","dora_marker":"1s","kyoku":1,"honba":0,
-                 "kyotaku":0,"oya":0,"scores":[35000,35000,35000,0],
-                 "tehais":[{h},{h},{h},{h}]}}"#
-        )));
-        assert!(eng.feed_line(r#"{"type":"tsumo","actor":0,"pai":"9p"}"#));
-        assert!(
-            eng.feed_line(r#"{"type":"nukidora","actor":0}"#),
-            "a nukidora must reach the engine, not be skipped as an unknown type"
-        );
-
-        // Unmodelled / blank / malformed lines are skipped, not applied.
-        assert!(!eng.feed_line(""));
-        assert!(!eng.feed_line("{oops"));
-        assert!(!eng.feed_line(r#"{"type":"some_future_event"}"#));
-    }
-
-    /// A sanma engine must survive a Tenhou-style 4-seat `start_kyoku` (the
-    /// extractor sanitizes these; `feed` used to pass them straight through to a
-    /// 3-seat state, which indexes out of bounds).
-    #[test]
-    fn feed_sanitizes_four_seat_sanma_start_kyoku() {
-        let h = r#"["1m","9m","1p","2p","3p","4p","5p","6p","7p","8p","9p","1s","2s"]"#;
-        let mut eng = crate::defaults::engine(3, 0).expect("bundled 3p weights");
-        eng.feed(ev(r#"{"type":"start_game","names":["a","b","c","d"]}"#));
-        eng.feed(ev(&format!(
-            r#"{{"type":"start_kyoku","bakaze":"E","dora_marker":"1s","kyoku":1,"honba":0,
-                 "kyotaku":0,"oya":0,"scores":[35000,35000,35000,0],
-                 "tehais":[{h},{h},{h},{h}]}}"#
-        )));
-        eng.feed(ev(r#"{"type":"tsumo","actor":0,"pai":"9p"}"#));
-        let d = eng.decide().expect("forward pass");
-        assert!(d.is_some(), "our own draw is a decision point");
-    }
 }

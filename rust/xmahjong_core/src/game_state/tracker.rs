@@ -28,45 +28,19 @@
 
 use crate::event_bus::TrackedEvent;
 use crate::game_state::convert;
-use crate::game_state::score::{evaluate_hora_3p, evaluate_hora_4p};
+use crate::game_state::score::evaluate_hora_4p;
 use crate::game_state::snapshot::GameStateSnapshot;
 use crate::schema::{HoraScoreInfo, MjaiEvent as AkagiEvent};
 use anyhow::Result;
 use riichienv_core::rule::GameRule;
 use riichienv_core::state::legal_actions::GameStateLegalActions;
 use riichienv_core::state::GameState;
-use riichienv_core::state_3p::legal_actions::GameState3PLegalActions;
-use riichienv_core::state_3p::GameState3P;
 use std::sync::Arc;
 use tokio::sync::{broadcast, Mutex};
 use tracing::{info, warn};
 
-/// Engine state, varying by player count. Both variants accept the same
-/// `riichienv_core::replay::MjaiEvent` produced by `convert::to_riichienv`,
-/// so the dispatch surface is just `match self.state`.
-///
-/// Variants differ in size (~1744 vs ~1400 bytes); boxing the larger
-/// variant would shave ~300 bytes off the enum but force every match
-/// arm + helper API to deref through `Box`. There is at most one
-/// `TrackedGame` per `GameTracker` and one `GameTracker` per process,
-/// so the saving is not worth the call-site churn.
-#[allow(clippy::large_enum_variant)]
-pub enum TrackedGame {
-    Four(GameState),
-    Three(GameState3P),
-}
-
-impl TrackedGame {
-    pub fn num_players(&self) -> u8 {
-        match self {
-            TrackedGame::Four(_) => 4,
-            TrackedGame::Three(_) => 3,
-        }
-    }
-}
-
 pub struct GameTracker {
-    state: Option<TrackedGame>,
+    state: Option<GameState>,
     rule: GameRule,
     /// The bot's own seat, captured from `start_game.id`.
     our_seat: Option<u8>,
@@ -95,21 +69,13 @@ impl GameTracker {
             id, num_players, ..
         } = ev
         {
-            // Fresh game → fresh state. Constructor seeds round 0 with the
-            // mode-appropriate starting score (25k for 4p, 35k for 3p).
-            self.state = Some(match *num_players {
-                3 => TrackedGame::Three(GameState3P::new(0, true, None, 0, self.rule)),
-                4 => TrackedGame::Four(GameState::new(0, true, None, 0, self.rule)),
-                other => {
-                    warn!(
-                        "tracker: unexpected num_players={other} on start_game; defaulting to 4p"
-                    );
-                    TrackedGame::Four(GameState::new(0, true, None, 0, self.rule))
-                }
-            });
-            // Each new game may put us in a different seat (or none, in
-            // observer/replay mode). ALWAYS replace — never inherit stale
-            // perspective from the previous game.
+            if *num_players == 3 {
+                warn!("tracker: 3-player mahjong is not supported; ignoring match");
+                self.state = None;
+                self.our_seat = None;
+                return Ok(());
+            }
+            self.state = Some(GameState::new(0, true, None, 0, self.rule));
             self.our_seat = *id;
         }
 
@@ -121,23 +87,16 @@ impl GameTracker {
             actor, tsumogiri, ..
         } = ev
         {
-            self.state.as_ref().map(|tg| {
+            self.state.as_ref().and_then(|s| {
                 let actor = *actor as usize;
-                let riichi_stage = match tg {
-                    TrackedGame::Four(s) => s.players[actor].riichi_stage,
-                    TrackedGame::Three(s) => s.players[actor].riichi_stage,
-                };
-                (actor, !*tsumogiri, riichi_stage)
+                s.players
+                    .get(actor)
+                    .map(|p| (actor, !*tsumogiri, p.riichi_stage))
             })
         } else {
             None
         };
 
-        // The replay path also opens no chankan window: an opponent's kakan
-        // that our seat could rob must be turned into a real `WaitResponse`
-        // window after it is applied, or every downstream consumer (`can_act`,
-        // the bot's candidate set, autoplay's buttons) sees an empty legal set
-        // and the window hangs (`native_bot::chankan` has the story).
         let opponent_kakan = match (ev, self.our_seat) {
             (AkagiEvent::Kakan { actor, pai, .. }, Some(seat)) if *actor != seat => {
                 Some((*actor, pai.clone(), seat))
@@ -149,69 +108,30 @@ impl GameTracker {
             return Ok(()); // Skipped (e.g. MjaiEvent::None).
         };
 
-        if let Some(tg) = self.state.as_mut() {
-            match tg {
-                TrackedGame::Four(s) => {
-                    s.apply_mjai_event(ri);
-                    if let Some((actor, tedashi, was_riichi_commit)) = dahai_patch {
-                        let p = &mut s.players[actor];
-                        let n = p.discards.len();
-                        if p.discard_from_hand.len() < n {
-                            p.discard_from_hand.push(tedashi);
-                        }
-                        if p.discard_is_riichi.len() < n {
-                            p.discard_is_riichi.push(was_riichi_commit);
-                        }
-                        if was_riichi_commit && p.riichi_declaration_index.is_none() {
-                            p.riichi_declaration_index = Some(n - 1);
-                        }
+        if let Some(s) = self.state.as_mut() {
+            s.apply_mjai_event(ri);
+            if let Some((actor, tedashi, was_riichi_commit)) = dahai_patch {
+                if let Some(p) = s.players.get_mut(actor) {
+                    let n = p.discards.len();
+                    if p.discard_from_hand.len() < n {
+                        p.discard_from_hand.push(tedashi);
                     }
-                    apply_ippatsu_patch_4p(s, ev);
-                    // riichienv-core drops the naki `target`, storing the new
-                    // meld with `from_who = -1`; patch it back so the meld
-                    // renders rotated toward the real discarder (see
-                    // `mahgen_view::call_side`).
-                    if let Some((actor, target)) = meld_target(ev) {
-                        if let Some(m) = s.players.get_mut(actor).and_then(|p| p.melds.last_mut()) {
-                            m.from_who = target;
-                        }
+                    if p.discard_is_riichi.len() < n {
+                        p.discard_is_riichi.push(was_riichi_commit);
                     }
-                    // Runs after `apply_ippatsu_patch_4p`, which has already
-                    // retired every ippatsu window (a kakan is a call) — the
-                    // live path checks chankan with ippatsu still up. Harmless
-                    // for the window itself (chankan is a yaku, so han >= 1
-                    // regardless); only `evaluate_hora`'s preview of an
-                    // ippatsu-plus-chankan ron loses that han.
-                    if let Some((actor, pai, seat)) = &opponent_kakan {
-                        native_bot::chankan::open_on_kakan(s, *actor, pai, *seat);
+                    if was_riichi_commit && p.riichi_declaration_index.is_none() {
+                        p.riichi_declaration_index = Some(n - 1);
                     }
                 }
-                TrackedGame::Three(s) => {
-                    s.apply_mjai_event(ri);
-                    if let Some((actor, tedashi, was_riichi_commit)) = dahai_patch {
-                        let p = &mut s.players[actor];
-                        let n = p.discards.len();
-                        if p.discard_from_hand.len() < n {
-                            p.discard_from_hand.push(tedashi);
-                        }
-                        if p.discard_is_riichi.len() < n {
-                            p.discard_is_riichi.push(was_riichi_commit);
-                        }
-                        if was_riichi_commit && p.riichi_declaration_index.is_none() {
-                            p.riichi_declaration_index = Some(n - 1);
-                        }
-                    }
-                    apply_ippatsu_patch_3p(s, ev);
-                    if let Some((actor, target)) = meld_target(ev) {
-                        if let Some(m) = s.players.get_mut(actor).and_then(|p| p.melds.last_mut()) {
-                            m.from_who = target;
-                        }
-                    }
-                    // Same ippatsu-ordering caveat as the 4p arm above.
-                    if let Some((actor, pai, seat)) = &opponent_kakan {
-                        native_bot::chankan::open_on_kakan_3p(s, *actor, pai, *seat);
-                    }
+            }
+            apply_ippatsu_patch_4p(s, ev);
+            if let Some((actor, target)) = meld_target(ev) {
+                if let Some(m) = s.players.get_mut(actor).and_then(|p| p.melds.last_mut()) {
+                    m.from_who = target;
                 }
+            }
+            if let Some((actor, pai, seat)) = &opponent_kakan {
+                native_bot::chankan::open_on_kakan(s, *actor, pai, *seat);
             }
         }
         Ok(())
@@ -220,10 +140,9 @@ impl GameTracker {
     /// Snapshot of the current state. Returns `None` if no game has
     /// started yet.
     pub fn snapshot(&self) -> Option<GameStateSnapshot> {
-        self.state.as_ref().map(|tg| match tg {
-            TrackedGame::Four(s) => GameStateSnapshot::from_state(s, self.our_seat),
-            TrackedGame::Three(s) => GameStateSnapshot::from_state_3p(s, self.our_seat),
-        })
+        self.state
+            .as_ref()
+            .map(|s| GameStateSnapshot::from_state(s, self.our_seat))
     }
 
     /// The captured observer seat, or `None` if no `start_game.id` arrived.
@@ -231,58 +150,27 @@ impl GameTracker {
         self.our_seat
     }
 
-    /// `Some(num_players)` if a game is in progress.
+    /// `Some(4)` if a 4-player game is in progress.
     pub fn num_players(&self) -> Option<u8> {
-        self.state.as_ref().map(|tg| tg.num_players())
+        self.state.as_ref().map(|_| 4)
     }
 
-    /// Score a hypothetical hora by `actor` against the live engine state.
-    /// Returns `None` when no game is in progress, the hand isn't a winning
-    /// shape, or the winning tile can't be inferred (no recent draw / discard).
-    /// Routes to the 4p or 3p evaluator based on the active engine.
+    /// Score a hypothetical hora by `actor` against the live 4-player engine state.
     pub fn evaluate_hora(&self, actor: u8, is_tsumo: bool) -> Option<HoraScoreInfo> {
-        match &self.state {
-            Some(TrackedGame::Four(s)) => evaluate_hora_4p(s, actor, is_tsumo),
-            Some(TrackedGame::Three(s)) => evaluate_hora_3p(s, actor, is_tsumo),
-            None => None,
-        }
+        self.state
+            .as_ref()
+            .and_then(|s| evaluate_hora_4p(s, actor, is_tsumo))
     }
 
-    /// Borrow the live engine state. Returns `None` for non-4p games or no
-    /// game in progress. Callers needing 3p access can use `state_3p()`.
+    /// Borrow the live 4-player engine state.
     pub fn state(&self) -> Option<&GameState> {
-        match &self.state {
-            Some(TrackedGame::Four(s)) => Some(s),
-            _ => None,
-        }
+        self.state.as_ref()
     }
 
-    /// Borrow the live 3p engine state if the current game is sanma.
-    pub fn state_3p(&self) -> Option<&GameState3P> {
-        match &self.state {
-            Some(TrackedGame::Three(s)) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// Does the engine owe our seat a decision right now?
-    ///
-    /// This is the question everything downstream of the bot is really
-    /// asking. A bot is fed every event and answers every event, so its
-    /// replies alone cannot say which ones it was *asked* — an mjai `none`
-    /// means both "I decline this call" and "this was never mine to answer".
-    /// The engine can tell them apart, so ask it here, once, at the point
-    /// where the state matches the event.
-    ///
-    /// `None` when there is nothing to ask: no game in progress, or no seat
-    /// tagged (observer / replay mode).
     pub fn our_seat_can_act(&self) -> Option<bool> {
         let seat = self.our_seat?;
-        let legals = match &self.state {
-            Some(TrackedGame::Four(s)) => s._get_legal_actions_internal(seat),
-            Some(TrackedGame::Three(s)) => s._get_legal_actions_internal(seat),
-            None => return None,
-        };
+        let s = self.state.as_ref()?;
+        let legals = s._get_legal_actions_internal(seat);
         Some(is_decision(&legals))
     }
 }
@@ -362,34 +250,6 @@ fn apply_ippatsu_patch_4p(s: &mut GameState, ev: &AkagiEvent) {
         | AkagiEvent::Daiminkan { .. }
         | AkagiEvent::Ankan { .. }
         | AkagiEvent::Kakan { .. } => {
-            for p in &mut s.players {
-                p.ippatsu_cycle = false;
-            }
-        }
-        _ => {}
-    }
-}
-
-/// 3-player variant. Same lifecycle as 4p; `Kita` (北抜き) is treated like a
-/// call because it interrupts the natural turn order with an off-cycle draw.
-fn apply_ippatsu_patch_3p(s: &mut GameState3P, ev: &AkagiEvent) {
-    match ev {
-        AkagiEvent::ReachAccepted { actor } => {
-            if let Some(p) = s.players.get_mut(*actor as usize) {
-                p.ippatsu_cycle = true;
-            }
-        }
-        AkagiEvent::Dahai { actor, .. } => {
-            if let Some(p) = s.players.get_mut(*actor as usize) {
-                p.ippatsu_cycle = false;
-            }
-        }
-        AkagiEvent::Chi { .. }
-        | AkagiEvent::Pon { .. }
-        | AkagiEvent::Daiminkan { .. }
-        | AkagiEvent::Ankan { .. }
-        | AkagiEvent::Kakan { .. }
-        | AkagiEvent::Kita { .. } => {
             for p in &mut s.players {
                 p.ippatsu_cycle = false;
             }
@@ -1044,11 +904,8 @@ mod tests {
         assert_eq!(view.players[2].river, "", "claimed tile hidden from river");
     }
 
-    /// 3p `start_game` constructs a `GameState3P` and the snapshot reflects
-    /// length-3 players + `num_players: 3`. Switching back to 4p replaces
-    /// the engine cleanly.
     #[test]
-    fn three_player_start_game_constructs_3p_state_and_snapshot_is_length_three() {
+    fn three_player_start_game_is_ignored() {
         let mut t = GameTracker::new();
         let ev = AkagiEvent::StartGame {
             names: vec!["a".into(), "b".into(), "c".into()],
@@ -1059,23 +916,12 @@ mod tests {
             game_meta: None,
         };
         t.handle(&ev).unwrap();
-        assert!(t.state().is_none(), "state() returns None for 3p");
-        assert!(t.state_3p().is_some(), "state_3p() exposes the 3p engine");
-        assert_eq!(t.num_players(), Some(3));
-        assert_eq!(t.our_seat(), Some(1));
-        let snap = t.snapshot().expect("3p snapshot");
-        assert_eq!(snap.num_players, 3);
-        assert_eq!(snap.players.len(), 3);
-        // 3p starting score is 35000, not 25000.
-        for p in &snap.players {
-            assert_eq!(p.score, 35000);
-            assert!(p.kita_tiles.is_empty(), "no kita declared yet");
-        }
+        assert!(t.state().is_none());
+        assert!(t.snapshot().is_none());
 
-        // Switch back to 4p: state replaced cleanly.
+        // Switch back to 4p: state initialized cleanly.
         t.handle(&start_game_with_seat(Some(2))).unwrap();
         assert!(t.state().is_some());
-        assert!(t.state_3p().is_none());
         assert_eq!(t.num_players(), Some(4));
     }
 

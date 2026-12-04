@@ -3,7 +3,7 @@ name = "xmahjong_core"
 version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Android JNI core library for X麻将助手 (Majsoul/Tenhou protocol bridges, live game analysis, and embedded AI inference)."
+description = "Android JNI core library for X麻将助手 (Mahjong Soul CN 4-player protocol bridge, live game analysis, and embedded AI inference)."
 
 [lib]
 name = "xmahjong_core"

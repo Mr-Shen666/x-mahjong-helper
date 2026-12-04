@@ -89,7 +89,11 @@ impl MortalAdapter {
         self.pending_reach_obs.as_ref().map(|(obs, _)| obs.clone())
     }
 
-    /// Returns the Majsoul action button names currently offered to our seat (fallback for Tenhou).
+    pub fn is_furiten(&self) -> bool {
+        self.state.at_furiten()
+    }
+
+    /// Returns the Majsoul action button names currently offered to our seat.
     /// In Majsoul, whenever ANY action button is shown, slot 0 is always "pass".
     pub fn available_ops(&self) -> Vec<String> {
         let c = self.state.last_cans();
@@ -398,15 +402,22 @@ impl MortalAdapter {
                     call_option_count: 0,
                 }
             }
-            43 => BotCandidateUi {
-                action: "hora".into(),
-                tile: None,
-                consumed: Vec::new(),
-                prob_pct,
-                tsumogiri: false,
-                call_option_idx: None,
-                call_option_count: 0,
-            },
+            43 => {
+                let win_tile = if self.state.last_cans().can_tsumo_agari {
+                    self.state.last_self_tsumo().map(|t| t.to_string())
+                } else {
+                    last_tile
+                };
+                BotCandidateUi {
+                    action: "hora".into(),
+                    tile: win_tile,
+                    consumed: Vec::new(),
+                    prob_pct,
+                    tsumogiri: false,
+                    call_option_idx: None,
+                    call_option_count: 0,
+                }
+            }
             44 => BotCandidateUi {
                 action: "kyushu".into(),
                 tile: None,

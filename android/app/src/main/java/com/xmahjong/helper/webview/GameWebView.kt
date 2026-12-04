@@ -20,7 +20,7 @@ import android.webkit.WebViewClient
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.xmahjong.helper.model.GamePlatform
+import com.xmahjong.helper.model.MAJSOUL_CN_URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -117,10 +117,8 @@ fun createConfiguredGameWebView(
     val canvasLayoutScript =
         context.assets.open("game_canvas_layout.js").bufferedReader().use { it.readText() }
 
-    val gameOrigins = GamePlatform.entries.mapTo(mutableSetOf()) { platform ->
-        val url = Uri.parse(platform.url)
-        "${url.scheme}://${url.encodedAuthority}"
-    }
+    val parsedCn = Uri.parse(MAJSOUL_CN_URL)
+    val gameOrigins = setOf("${parsedCn.scheme}://${parsedCn.encodedAuthority}")
     val supportsBridge = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
     val supportsDocumentStart =
         WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)

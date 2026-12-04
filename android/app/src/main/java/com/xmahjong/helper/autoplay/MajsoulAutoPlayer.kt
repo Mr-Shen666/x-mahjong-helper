@@ -40,7 +40,7 @@ class MajsoulAutoPlayer(
         if (hud.gameEnded && !wasGameEnded) {
             wasGameEnded = true
             cancelPendingMove()
-            if (config.autoNextMatch && hud.platform == "majsoul") {
+            if (config.autoNextMatch) {
                 scheduleAutoNextMatch(config.rankedRoom.modeId, hud.lobbyWsId)
             }
             return
@@ -53,7 +53,7 @@ class MajsoulAutoPlayer(
         }
 
         // 2. Handle Auto-Play during live matches
-        if (!config.enabled || !hud.inGame || hud.platform != "majsoul") {
+        if (!config.enabled || !hud.inGame) {
             return
         }
         val top = hud.botCandidates.firstOrNull() ?: return
@@ -156,7 +156,7 @@ class MajsoulAutoPlayer(
                     }
                 }
             }
-            "daiminkan", "kyushu", "kita", "pass" -> {
+            "daiminkan", "kyushu", "pass" -> {
                 clickActionButton(wv, hud.availableOps, cand.action)
             }
         }
@@ -391,7 +391,7 @@ class MajsoulAutoPlayer(
         "zimo", "ron", "hora" -> 1
         "reach", "daiminkan" -> 2
         "pon", "ankan", "kakan" -> 3
-        "chi", "kita" -> 4
+        "chi" -> 4
         "kyushu" -> 5
         else -> 99
     }

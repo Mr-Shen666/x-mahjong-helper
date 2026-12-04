@@ -51,13 +51,13 @@ import com.xmahjong.helper.ai.MortalOnnxRunner
 import com.xmahjong.helper.autoplay.MajsoulAutoPlayer
 import com.xmahjong.helper.jni.MahjongCore
 import com.xmahjong.helper.model.AutoPlayConfig
-import com.xmahjong.helper.model.GamePlatform
 import com.xmahjong.helper.model.HudPayload
+import com.xmahjong.helper.model.MAJSOUL_CN_URL
 import com.xmahjong.helper.model.MajsoulRankedRoom
 import com.xmahjong.helper.ui.HelperHudOverlay
-import com.xmahjong.helper.ui.PlatformSettingsDialog
-import com.xmahjong.helper.webview.HelperJsBridge
+import com.xmahjong.helper.ui.HelperSettingsDialog
 import com.xmahjong.helper.webview.GamePageState
+import com.xmahjong.helper.webview.HelperJsBridge
 import com.xmahjong.helper.webview.createConfiguredGameWebView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
@@ -77,13 +77,12 @@ class MainActivity : ComponentActivity() {
 
     private val hudFlow = MutableStateFlow(HudPayload())
     private val pageStateFlow = MutableStateFlow<GamePageState>(GamePageState.Loading)
-    private val platformFlow = MutableStateFlow(GamePlatform.MAJSOUL_CN)
     private val autoPlayFlow = MutableStateFlow(AutoPlayConfig())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Restore persisted AutoPlay & ranked room preferences
+        // Restore persisted AutoPlay & 4p ranked room preferences
         autoPlayFlow.value = loadAutoPlayConfig()
         autoPlayer = MajsoulAutoPlayer(
             webViewProvider = { gameWebView },
@@ -107,7 +106,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val coreVersion = MahjongCore.nativeGetVersion()
-        sessionHandle = MahjongCore.nativeCreateSession(platformFlow.value.bridgeId)
+        sessionHandle = MahjongCore.nativeCreateSession()
 
         jsBridge = HelperJsBridge { wsId, direction, bytes ->
             val handle = sessionHandle
@@ -163,10 +162,9 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val hud by hudFlow.collectAsState()
                 val pageState by pageStateFlow.collectAsState()
-                val platform by platformFlow.collectAsState()
                 val autoPlayCfg by autoPlayFlow.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
-                var hudAlpha by remember { mutableFloatStateOf(0.82f) }
+                var hudAlpha by remember { mutableFloatStateOf(0.85f) }
                 var webViewKey by remember { mutableIntStateOf(0) }
 
                 Box(
@@ -184,7 +182,7 @@ class MainActivity : ComponentActivity() {
                                     onPageStateChanged = { state -> pageStateFlow.value = state }
                                 ).also { webView ->
                                     gameWebView = webView
-                                    webView.loadUrl(platform.url)
+                                    webView.loadUrl(MAJSOUL_CN_URL)
                                 }
                             }
                         )
@@ -242,7 +240,7 @@ class MainActivity : ComponentActivity() {
                                                 gameWebView = null
                                                 webViewKey++
                                             } else {
-                                                gameWebView?.loadUrl(platform.url)
+                                                gameWebView?.loadUrl(MAJSOUL_CN_URL)
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(
@@ -275,7 +273,7 @@ class MainActivity : ComponentActivity() {
                                                 startActivity(
                                                     Intent(
                                                         Intent.ACTION_VIEW,
-                                                        Uri.parse(platform.url)
+                                                        Uri.parse(MAJSOUL_CN_URL)
                                                     )
                                                 )
                                             }
@@ -292,33 +290,14 @@ class MainActivity : ComponentActivity() {
                         hud = hud,
                         autoPlayConfig = autoPlayCfg,
                         hudAlpha = hudAlpha,
-                        onOpenSettings = { showSettings = true },
-                        onReload = {
-                            pageStateFlow.value = GamePageState.Loading
-                            gameWebView?.reload()
-                        }
+                        onOpenSettings = { showSettings = true }
                     )
 
                     if (showSettings) {
-                        PlatformSettingsDialog(
-                            currentPlatform = platform,
+                        HelperSettingsDialog(
                             autoPlayConfig = autoPlayCfg,
                             hudAlpha = hudAlpha,
                             coreVersion = coreVersion,
-                            onSelectPlatform = { next ->
-                                platformFlow.value = next
-                                pageStateFlow.value = GamePageState.Loading
-                                autoPlayer.cancelAll()
-                                jsBridge.execute {
-                                    val handle = sessionHandle
-                                    if (handle != 0L) {
-                                        MahjongCore.nativeSwitchPlatform(handle, next.bridgeId)
-                                        refreshHudSnapshot()
-                                    }
-                                }
-                                gameWebView?.loadUrl(next.url)
-                                showSettings = false
-                            },
                             onUpdateAutoPlay = { nextCfg ->
                                 autoPlayFlow.value = nextCfg
                                 saveAutoPlayConfig(nextCfg)
@@ -327,6 +306,24 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onHudAlphaChange = { hudAlpha = it },
+                            onRestart = {
+                                autoPlayer.cancelAll()
+                                pageStateFlow.value = GamePageState.Loading
+                                jsBridge.execute {
+                                    val handle = sessionHandle
+                                    if (handle != 0L) {
+                                        MahjongCore.nativeReset(handle)
+                                        refreshHudSnapshot()
+                                    }
+                                }
+                                val wv = gameWebView
+                                if (wv != null) {
+                                    wv.reload()
+                                } else {
+                                    webViewKey++
+                                }
+                                showSettings = false
+                            },
                             onResetSession = {
                                 autoPlayer.cancelAll()
                                 jsBridge.execute {

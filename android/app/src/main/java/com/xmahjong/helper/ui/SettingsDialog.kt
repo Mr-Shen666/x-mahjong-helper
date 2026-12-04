@@ -3,14 +3,20 @@ package com.xmahjong.helper.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -24,21 +30,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xmahjong.helper.model.AutoPlayConfig
-import com.xmahjong.helper.model.GamePlatform
 import com.xmahjong.helper.model.MajsoulRankedRoom
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 @Composable
-fun PlatformSettingsDialog(
-    currentPlatform: GamePlatform,
+fun HelperSettingsDialog(
     autoPlayConfig: AutoPlayConfig,
     hudAlpha: Float,
     coreVersion: String,
-    onSelectPlatform: (GamePlatform) -> Unit,
     onUpdateAutoPlay: (AutoPlayConfig) -> Unit,
     onHudAlphaChange: (Float) -> Unit,
+    onRestart: () -> Unit,
     onResetSession: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -67,7 +71,12 @@ fun PlatformSettingsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("自动下牌（雀魂）", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "自动下牌（雀魂国服）",
+                        fontSize = 13.sp,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Switch(
                         checked = autoPlayConfig.enabled,
                         onCheckedChange = { onUpdateAutoPlay(autoPlayConfig.copy(enabled = it)) }
@@ -114,13 +123,18 @@ fun PlatformSettingsDialog(
 
                 HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
 
-                // 2. Auto Next Match + Ranked Room Selector
+                // 2. Auto Next Match + 4-Player Ranked Room Selector
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("对局结束自动下一把", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "对局结束自动下一把",
+                        fontSize = 13.sp,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Switch(
                         checked = autoPlayConfig.autoNextMatch,
                         onCheckedChange = { onUpdateAutoPlay(autoPlayConfig.copy(autoNextMatch = it)) }
@@ -171,40 +185,7 @@ fun PlatformSettingsDialog(
 
                 HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
 
-                // 3. Platform Switcher
-                Text("切换平台", fontSize = 12.sp, color = Color(0xFF94A3B8))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GamePlatform.entries.chunked(2).forEach { pair ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            pair.forEach { plat ->
-                                val selected = plat == currentPlatform
-                                if (selected) {
-                                    Button(
-                                        onClick = { onSelectPlatform(plat) },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFF0284C7)
-                                        ),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text(plat.displayName, fontSize = 11.sp)
-                                    }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = { onSelectPlatform(plat) },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text(plat.displayName, fontSize = 11.sp, color = Color.White)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 4. HUD Opacity
+                // 3. HUD Opacity
                 Column {
                     Text(
                         text = "悬浮窗透明度: ${(hudAlpha * 100).roundToInt()}%",
@@ -218,8 +199,42 @@ fun PlatformSettingsDialog(
                     )
                 }
 
+                HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
+
+                // 4. Restart & Session Controls (moved from HUD header per requirement 6)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = onRestart,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF0284C7)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "重启",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("重启", fontSize = 12.sp, color = Color.White)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onResetSession()
+                            onDismiss()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("重置状态", fontSize = 12.sp, color = Color(0xFFF59E0B))
+                    }
+                }
+
                 Text(
-                    text = "X麻将助手 v$coreVersion · 4麻: Mortal v4 · 3麻: 内置引擎",
+                    text = "X麻将助手 v$coreVersion · 雀魂国服 · 四人麻将 (style_reach_high)",
                     fontSize = 10.sp,
                     color = Color(0xFF64748B)
                 )
@@ -228,14 +243,6 @@ fun PlatformSettingsDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("完成", color = Color(0xFF38BDF8))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = {
-                onResetSession()
-                onDismiss()
-            }) {
-                Text("重置状态", color = Color(0xFFF59E0B))
             }
         }
     )

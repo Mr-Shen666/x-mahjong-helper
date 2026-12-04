@@ -23,9 +23,6 @@ pub struct ParsedFrame {
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
     Majsoul,
-    Tenhou,
-    RiichiCity,
-    HoloMahjong,
     Mjai,
     Unknown,
 }
@@ -43,28 +40,6 @@ pub enum MatchInfo {
         room_id: Option<u32>,
         #[serde(default)]
         contest_uid: Option<u32>,
-    },
-    Tenhou {
-        #[serde(default)]
-        log_id: Option<String>,
-        #[serde(default)]
-        go_type: Option<u32>,
-        #[serde(default)]
-        lobby: Option<u32>,
-    },
-    RiichiCity {
-        #[serde(default)]
-        room_id: Option<String>,
-        #[serde(default)]
-        stage_type: Option<u32>,
-        #[serde(default)]
-        game_play: Option<u32>,
-        #[serde(default)]
-        classify_id: Option<String>,
-    },
-    HoloMahjong {
-        #[serde(default)]
-        room_id: Option<String>,
     },
 }
 

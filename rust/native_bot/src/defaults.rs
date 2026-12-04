@@ -5,18 +5,11 @@
 
 use crate::engine::Engine;
 
-/// 4-player weights (behavior-cloned from Tenhou logs).
+/// 4-player weights (fallback engine when Mortal ONNX is unavailable).
 pub const WEIGHTS_4P: &[u8] = include_bytes!("../weights/akagi4p.safetensors");
-/// 3-player (sanma) weights.
-pub const WEIGHTS_3P: &[u8] = include_bytes!("../weights/akagi3p.safetensors");
 
-/// Build an [`Engine`] for the given player count, seated at `seat`, using the
-/// bundled default weights.
+/// Build a 4-player [`Engine`] seated at `seat`, using the bundled default weights.
 pub fn engine(num_players: u8, seat: u8) -> anyhow::Result<Engine> {
-    let bytes = if num_players == 3 {
-        WEIGHTS_3P
-    } else {
-        WEIGHTS_4P
-    };
-    Engine::new(bytes.to_vec(), num_players, seat)
+    anyhow::ensure!(num_players == 4, "only 4-player mahjong is supported");
+    Engine::new(WEIGHTS_4P.to_vec(), 4, seat)
 }

@@ -1,5 +1,6 @@
 package com.xmahjong.helper.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,17 +12,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,30 +38,51 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xmahjong.helper.model.AutoPlayConfig
 import com.xmahjong.helper.model.BotCandidateUi
 import com.xmahjong.helper.model.HudPayload
+import com.xmahjong.helper.model.WaitUi
 import kotlin.math.roundToInt
 
-private fun actionLabel(action: String): String = when (action) {
-    "dahai" -> "切"
+private fun makaActionLabel(action: String, availableOps: List<String>): String = when (action) {
+    "dahai" -> "打"
     "reach" -> "立直"
     "pon" -> "碰"
     "chi" -> "吃"
-    "daiminkan" -> "明杠"
-    "ankan" -> "暗杠"
-    "kakan" -> "加杠"
-    "hora" -> "和牌"
-    "kyushu" -> "九种"
-    "kita" -> "拔北"
+    "daiminkan", "ankan", "kakan" -> "杠"
+    "hora" -> when {
+        "zimo" in availableOps && "ron" !in availableOps -> "自摸"
+        "ron" in availableOps -> "荣"
+        else -> "和"
+    }
+    "kyushu" -> "流局"
     "pass" -> "跳过"
     else -> action
+}
+
+private fun makaActionBadgeGlyph(action: String, availableOps: List<String>): String = when (action) {
+    "pass" -> "跳过"
+    "kyushu" -> "流局"
+    "reach" -> "立直"
+    "hora" -> if ("zimo" in availableOps && "ron" !in availableOps) "自摸" else "荣和"
+    else -> makaActionLabel(action, availableOps)
 }
 
 private fun windLabel(bakaze: String): String = when (bakaze) {
@@ -81,15 +105,15 @@ fun HelperHudOverlay(
     autoPlayConfig: AutoPlayConfig,
     hudAlpha: Float,
     onOpenSettings: () -> Unit,
-    onReload: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var offsetX by remember { mutableFloatStateOf(12f) }
     var offsetY by remember { mutableFloatStateOf(12f) }
     var collapsed by remember { mutableStateOf(true) }
 
-    val bgColor = Color(0xFF0F172A).copy(alpha = hudAlpha)
-    val borderColor = Color(0xFF38BDF8).copy(alpha = 0.45f)
+    // Authentic Mahjong Soul CN MAKA deep navy-blue panel palette
+    val bgColor = Color(0xFF132644).copy(alpha = hudAlpha)
+    val borderColor = Color(0xFF4B7BB6).copy(alpha = 0.55f)
     val shape = RoundedCornerShape(10.dp)
 
     Box(
@@ -105,11 +129,11 @@ fun HelperHudOverlay(
             .clip(shape)
             .background(bgColor)
             .border(1.dp, borderColor, shape)
-            .widthIn(min = 166.dp, max = 208.dp)
+            .widthIn(min = 168.dp, max = 224.dp)
             .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            // Compact Header
+            // 1. Compact Header (Restart button moved into Settings per requirement 6)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -139,6 +163,13 @@ fun HelperHudOverlay(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
+                    } else {
+                        Text(
+                            text = "X麻将助手",
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     if (autoPlayConfig.enabled) {
                         Text(
@@ -156,28 +187,20 @@ fun HelperHudOverlay(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "刷新",
-                        tint = Color(0xFF94A3B8),
-                        modifier = Modifier
-                            .size(15.dp)
-                            .clickable { onReload() }
-                    )
                     Icon(
                         imageVector = Icons.Default.Settings,
                         contentDescription = "设置",
-                        tint = Color(0xFF94A3B8),
+                        tint = Color(0xFFCBD5E1),
                         modifier = Modifier
                             .size(15.dp)
                             .clickable { onOpenSettings() }
                     )
                     Icon(
                         imageVector = if (collapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
-                        contentDescription = "展开/缩小",
-                        tint = Color(0xFFCBD5E1),
+                        contentDescription = "展开/收起",
+                        tint = Color(0xFFE2E8F0),
                         modifier = Modifier
                             .size(16.dp)
                             .clickable { collapsed = !collapsed }
@@ -185,14 +208,22 @@ fun HelperHudOverlay(
                 }
             }
 
-            // Top-3 AI Recommendations (shown in BOTH collapsed and expanded modes)
+            // 2. MAKA-Style Model Action Prompts (Horizontal cards matching Mahjong Soul CN MAKA UI)
+            val showCollapsedTenpai = collapsed && hud.inGame && hud.waits.isNotEmpty()
             if (hud.botCandidates.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
                     hud.botCandidates.take(3).forEachIndexed { idx, cand ->
-                        CompactCandidateRow(cand = cand, isTop = idx == 0)
+                        MakaCandidateCard(
+                            cand = cand,
+                            availableOps = hud.availableOps,
+                            isTop = idx == 0
+                        )
                     }
                 }
-            } else {
+            } else if (!showCollapsedTenpai) {
                 Text(
                     text = if (hud.inGame) {
                         hud.shanten?.let { shantenLabel(it) } ?: "等待出牌"
@@ -204,11 +235,22 @@ fun HelperHudOverlay(
                 )
             }
 
-            // Expanded Details: Expected Points + Live Tenpai Rate + Shanten / Waits / Dora
-            if (!collapsed && hud.inGame) {
-                HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
+            // 3. Collapsed Mode: Real-time Ron & Tsumo Winning Points per Wait Tile (Requirement 4)
+            if (showCollapsedTenpai) {
+                if (hud.botCandidates.isNotEmpty()) {
+                    HorizontalDivider(color = Color(0xFF2B4870), thickness = 0.5.dp)
+                }
+                CollapsedTenpaiPointsPanel(
+                    waits = hud.waits,
+                    isFuriten = hud.isFuriten
+                )
+            }
 
-                // Shanten + Furiten + Agari Rate + Dora
+            // 4. Streamlined Expanded Details (Requirement 2: no 待/攻/守, no agari rate, no opponent points)
+            if (!collapsed && hud.inGame) {
+                HorizontalDivider(color = Color(0xFF2B4870), thickness = 0.5.dp)
+
+                // Own Tenpai/Shanten + Furiten + Dora Indicators
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -222,7 +264,7 @@ fun HelperHudOverlay(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(3.dp))
-                                .background(if (s <= 0) Color(0xFF16A34A) else Color(0xFF1E293B))
+                                .background(if (s <= 0) Color(0xFF16A34A) else Color(0xFF1E3A5F))
                                 .padding(horizontal = 4.dp, vertical = 1.dp)
                         )
                     }
@@ -238,29 +280,19 @@ fun HelperHudOverlay(
                                 .padding(horizontal = 4.dp, vertical = 1.dp)
                         )
                     }
-                    hud.avgAgariRate?.let { rate ->
-                        if (rate > 0.1) {
-                            Text(
-                                text = "和${rate.roundToInt()}%",
-                                color = Color(0xFFFDE047),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
                     Spacer(modifier = Modifier.weight(1f))
                     if (hud.doraMarkers.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            hud.doraMarkers.take(2).forEach { d ->
-                                TileView(tile = d, width = 16.dp, height = 22.dp)
+                            hud.doraMarkers.take(5).forEach { d ->
+                                TileView(tile = d, width = 15.dp, height = 21.dp)
                             }
                         }
                     }
                 }
 
-                // Other 3 Opponents: Live Tenpai Rate + Estimated Winning Points (其他三家实时听牌率与胡牌预计点数)
+                // Other 3 Players: Tenpai Rate ONLY
                 if (hud.opponents.isNotEmpty()) {
-                    HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
+                    HorizontalDivider(color = Color(0xFF2B4870), thickness = 0.5.dp)
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -278,16 +310,14 @@ fun HelperHudOverlay(
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Text(
-                                text = "预计胡牌点数",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
                         }
                         hud.opponents.forEach { opp ->
                             val seatName = opp.relativeSeat.ifEmpty { "座${opp.seat}" }
-                            val ptText = if (opp.expectedPoint > 0) "约${opp.expectedPoint}" else "-"
+                            val rateText = if (opp.isRiichi) {
+                                "100% (立直)"
+                            } else {
+                                "${opp.tenpaiRate.roundToInt()}%"
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -300,60 +330,12 @@ fun HelperHudOverlay(
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = if (opp.isRiichi) "立直" else "${opp.tenpaiRate.roundToInt()}%",
+                                    text = rateText,
                                     color = if (opp.isRiichi) Color(0xFFF87171) else Color(0xFF38BDF8),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Text(
-                                    text = ptText,
-                                    color = if (opp.isRiichi) Color(0xFFFDE047) else Color(0xFFCBD5E1),
-                                    fontSize = 10.sp,
-                                    fontWeight = if (opp.isRiichi) FontWeight.Bold else FontWeight.Normal
-                                )
                             }
-                        }
-                    }
-                }
-
-                // Waits & Attack/Defence hint
-                if (hud.waits.isNotEmpty()) {
-                    HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = "待${hud.waitsTotal ?: 0}",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 9.sp
-                        )
-                        hud.waits.take(5).forEach { w ->
-                            TileView(tile = w.tile, width = 18.dp, height = 25.dp)
-                        }
-                    }
-                }
-
-                if (hud.bestAttackDiscard != null || hud.bestDefenceDiscard != null) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        hud.bestAttackDiscard?.let { atk ->
-                            Text(
-                                text = "攻:${tileDisplayName(atk)}",
-                                color = Color(0xFFFB923C),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        hud.bestDefenceDiscard?.let { def ->
-                            Text(
-                                text = "守:${tileDisplayName(def)}",
-                                color = Color(0xFF34D399),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
                         }
                     }
                 }
@@ -362,53 +344,394 @@ fun HelperHudOverlay(
     }
 }
 
+/**
+ * Renders one MAKA-style recommendation card:
+ * - Top pill badge with action text + integer weight (no `%`) + MAKA cat-ears mascot on top-right
+ * - #1 choice highlighted with golden-yellow badge + warm glow; secondary choices in MAKA sky-blue
+ * - Body displays full-width tile (for 打 / 立直 / 杠 / 荣 / 自摸), 2-tile meld pair (for 吃 / 碰),
+ *   or aligned MAKA emblem card (for 跳过 / 流局).
+ */
 @Composable
-private fun CompactCandidateRow(cand: BotCandidateUi, isTop: Boolean) {
-    val barColor = if (isTop) Color(0xFF38BDF8) else Color(0xFF64748B)
-    val fraction = (cand.probPct / 100f).coerceIn(0.06f, 1f)
+private fun MakaCandidateCard(
+    cand: BotCandidateUi,
+    availableOps: List<String>,
+    isTop: Boolean
+) {
+    val label = makaActionLabel(cand.action, availableOps)
+    val weightInt = cand.probPct.roundToInt().coerceIn(0, 100)
+    val isPairCall = (cand.action == "chi" || cand.action == "pon") && cand.consumed.size >= 2
+    val cardWidth = if (isPairCall) 58.dp else 46.dp
+    val bodyHeight = 56.dp
+    val tagShape = RoundedCornerShape(4.dp)
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.fillMaxWidth()
+    val tagBrush = if (isTop) {
+        Brush.verticalGradient(listOf(Color(0xFFFFE66D), Color(0xFFF6C02A)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFF3B8CE0), Color(0xFF286EC0)))
+    }
+    val tagBorder = if (isTop) Color(0xFFFFFBEB) else Color(0xFF6EB0F2)
+    val textColor = if (isTop) Color(0xFF241404) else Color.White
+    val textShadowColor = if (isTop) Color.White else Color(0xFF102E5A)
+
+    Box(
+        modifier = Modifier
+            .width(cardWidth)
+            .padding(top = 5.dp)
     ) {
-        Text(
-            text = actionLabel(cand.action),
-            color = if (isTop) Color(0xFF38BDF8) else Color(0xFFCBD5E1),
-            fontSize = if (isTop) 11.sp else 10.sp,
-            fontWeight = if (isTop) FontWeight.ExtraBold else FontWeight.Medium,
-            modifier = Modifier.width(26.dp)
-        )
-        if (cand.tile != null) {
-            TileView(
-                tile = cand.tile,
-                width = if (isTop) 21.dp else 18.dp,
-                height = if (isTop) 29.dp else 25.dp
-            )
-        }
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(5.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(Color(0xFF1E293B))
+        Column(
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
+            // MAKA Top Header Pill
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(fraction)
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(barColor)
+                    .fillMaxWidth()
+                    .height(19.dp)
+                    .then(
+                        if (isTop) {
+                            Modifier.shadow(
+                                elevation = 4.dp,
+                                shape = tagShape,
+                                ambientColor = Color(0xFFFDE047),
+                                spotColor = Color(0xFFFDE047)
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clip(tagShape)
+                    .background(tagBrush)
+                    .border(if (isTop) 1.dp else 0.8.dp, tagBorder, tagShape)
+                    .padding(horizontal = 3.5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = label,
+                        color = textColor,
+                        fontSize = if (label.length >= 2) 9.5.sp else 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        style = TextStyle(
+                            shadow = Shadow(
+                                color = textShadowColor,
+                                offset = Offset.Zero,
+                                blurRadius = 2.5f
+                            )
+                        )
+                    )
+                    Text(
+                        text = "$weightInt",
+                        color = textColor,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        style = TextStyle(
+                            shadow = Shadow(
+                                color = textShadowColor,
+                                offset = Offset.Zero,
+                                blurRadius = 2f
+                            )
+                        )
+                    )
+                }
+            }
+
+            // MAKA Card Body
+            if (isPairCall) {
+                val bodyShape = RoundedCornerShape(4.dp)
+                Box(
+                    modifier = Modifier
+                        .width(cardWidth)
+                        .height(bodyHeight)
+                        .clip(bodyShape)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF1D355B), Color(0xFF142744))
+                            )
+                        )
+                        .border(
+                            width = if (isTop) 1.dp else 0.8.dp,
+                            color = if (isTop) Color(0xFFFACC15) else Color(0xFF3A5F94),
+                            shape = bodyShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        cand.consumed.take(2).forEach { t ->
+                            TileView(
+                                tile = t,
+                                width = 25.dp,
+                                height = 36.dp,
+                                highlighted = isTop
+                            )
+                        }
+                    }
+                }
+            } else if (cand.tile != null) {
+                TileView(
+                    tile = cand.tile,
+                    width = cardWidth,
+                    height = bodyHeight,
+                    highlighted = isTop
+                )
+            } else {
+                val bodyShape = RoundedCornerShape(4.dp)
+                val badgeText = makaActionBadgeGlyph(cand.action, availableOps)
+                Box(
+                    modifier = Modifier
+                        .width(cardWidth)
+                        .height(bodyHeight)
+                        .clip(bodyShape)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF1E3860), Color(0xFF132542))
+                            )
+                        )
+                        .border(
+                            width = if (isTop) 1.dp else 0.8.dp,
+                            color = if (isTop) Color(0xFFFACC15) else Color(0xFF3E669C),
+                            shape = bodyShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isTop) {
+                                    Color(0xFFFACC15).copy(alpha = 0.16f)
+                                } else {
+                                    Color(0xFF38BDF8).copy(alpha = 0.14f)
+                                }
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (isTop) Color(0xFFFDE047) else Color(0xFF60A5FA),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = badgeText,
+                            color = if (isTop) Color(0xFFFEF08A) else Color(0xFFE0F2FE),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        // MAKA Cat-Head Silhouette perched on top-right of the header pill
+        MakaCatBadge(
+            isTop = isTop,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = (-2).dp, y = (-5).dp)
+        )
+    }
+}
+
+@Composable
+private fun MakaCatBadge(
+    isTop: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val fillColor = if (isTop) Color(0xFFF5A623) else Color(0xFF2E73C2)
+    val outlineColor = if (isTop) Color(0xFFFFFBEB) else Color(0xFF6EB0F2)
+    val eyeColor = if (isTop) Color.White else Color(0xFF8CC5FA)
+
+    Canvas(
+        modifier = modifier
+            .width(14.dp)
+            .height(9.dp)
+    ) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.08f, h * 0.92f)
+            lineTo(w * 0.19f, h * 0.10f)
+            lineTo(w * 0.39f, h * 0.36f)
+            lineTo(w * 0.61f, h * 0.36f)
+            lineTo(w * 0.81f, h * 0.10f)
+            lineTo(w * 0.92f, h * 0.92f)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = outlineColor,
+            style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = path,
+            color = fillColor,
+            style = Fill
+        )
+        val eyeW = w * 0.11f
+        val eyeH = h * 0.24f
+        drawOval(
+            color = eyeColor,
+            topLeft = Offset(w * 0.31f, h * 0.52f),
+            size = Size(eyeW, eyeH)
+        )
+        drawOval(
+            color = eyeColor,
+            topLeft = Offset(w * 0.58f, h * 0.52f),
+            size = Size(eyeW, eyeH)
+        )
+    }
+}
+
+@Composable
+private fun CollapsedTenpaiPointsPanel(
+    waits: List<WaitUi>,
+    isFuriten: Boolean
+) {
+    val maxRon = remember(waits) { waits.mapNotNull { it.ronPoints }.maxOrNull() }
+    val minRon = remember(waits) { waits.mapNotNull { it.ronPoints }.minOrNull() }
+    val hasRonDiff = maxRon != null && (minRon != maxRon || waits.any { it.ronPoints == null })
+
+    val maxTsumo = remember(waits) { waits.mapNotNull { it.tsumoPoints }.maxOrNull() }
+    val minTsumo = remember(waits) { waits.mapNotNull { it.tsumoPoints }.minOrNull() }
+    val hasTsumoDiff = maxTsumo != null && (minTsumo != maxTsumo || waits.any { it.tsumoPoints == null })
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = "听牌",
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xFF16A34A))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+                if (isFuriten) {
+                    Text(
+                        text = "振听",
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xFFDC2626))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            Text(
+                text = "荣和",
+                color = Color(0xFF94A3B8),
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(50.dp)
+            )
+            Text(
+                text = "自摸",
+                color = Color(0xFF94A3B8),
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(52.dp)
             )
         }
-        Text(
-            text = "${cand.probPct.roundToInt()}%",
-            color = if (isTop) Color.White else Color(0xFF94A3B8),
-            fontSize = 10.sp,
-            fontWeight = if (isTop) FontWeight.Bold else FontWeight.Normal,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.width(35.dp)
-        )
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(2.5.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 165.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            waits.forEach { w ->
+                val isHighRon = hasRonDiff && !isFuriten && w.ronPoints != null && w.ronPoints == maxRon
+                val isHighTsumo = hasTsumoDiff && w.tsumoPoints != null && w.tsumoPoints == maxTsumo
+
+                val (ronText, ronColor) = when {
+                    isFuriten -> "振听" to Color(0xFFF87171)
+                    w.ronPoints == null -> "无役" to Color(0xFF64748B)
+                    isHighRon -> "${w.ronPoints}" to Color(0xFFFDE047)
+                    else -> "${w.ronPoints}" to Color(0xFFE2E8F0)
+                }
+
+                val (tsumoText, tsumoColor) = when {
+                    w.tsumoPoints == null -> "无役" to Color(0xFF64748B)
+                    isHighTsumo -> "${w.tsumoPoints}" to Color(0xFFFDE047)
+                    else -> "${w.tsumoPoints}" to Color(0xFFBAE6FD)
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        TileView(
+                            tile = w.tile,
+                            width = 18.dp,
+                            height = 24.dp,
+                            highlighted = isHighRon || isHighTsumo
+                        )
+                        Text(
+                            text = "×${w.left}",
+                            color = if (w.left > 0) Color(0xFF94A3B8) else Color(0xFF475569),
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Text(
+                        text = ronText,
+                        color = ronColor,
+                        fontSize = 10.sp,
+                        fontWeight = if (isHighRon || isFuriten) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.width(50.dp)
+                    )
+                    Text(
+                        text = tsumoText,
+                        color = tsumoColor,
+                        fontSize = 10.sp,
+                        fontWeight = if (isHighTsumo) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.width(52.dp)
+                    )
+                }
+            }
+        }
     }
 }

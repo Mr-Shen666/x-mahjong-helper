@@ -7,13 +7,12 @@
 
 use anyhow::{Context, Result};
 use riichienv_core::hand_evaluator::HandEvaluator;
-use riichienv_core::hand_evaluator_3p::HandEvaluator3P;
 use riichienv_core::parser::tid_to_mjai;
 pub use riichienv_core::score::Score;
 use riichienv_core::state::GameState;
-use riichienv_core::state_3p::GameState3P;
-use riichienv_core::types::{Conditions, Wind};
+use riichienv_core::types::{Conditions, Meld as RiMeld, MeldType as RiMeldType, Wind};
 
+use crate::game_state::snapshot::{GameStateSnapshot, MeldKind, MeldSnapshot};
 use crate::schema::HoraScoreInfo;
 
 /// Map a tile index in 34-space (0..34) to the mjai string. Unlike
@@ -148,82 +147,489 @@ pub fn evaluate_hora_4p(state: &GameState, actor: u8, is_tsumo: bool) -> Option<
     })
 }
 
-/// 3-player variant. Tsumo splits across 2 ko (or 2 ko for dealer in 3p).
-/// Same `last_discard` / `is_first_turn` workarounds as the 4p variant —
-/// see its doc comment for rationale.
-///
-/// Uses `HandEvaluator3P` (not the 4p `HandEvaluator`) so that
-/// `conditions.kita_count` feeds into nukidora han, 3p-specific yaku rules
-/// in `yaku_3p` apply, and the underlying `calculate_score` call runs with
-/// `num_players = 3` — which makes ron honba pay the correct 200 per stick
-/// (2 ko × 100) instead of the 4p figure of 300.
-pub fn evaluate_hora_3p(state: &GameState3P, actor: u8, is_tsumo: bool) -> Option<HoraScoreInfo> {
-    let actor_idx = actor as usize;
-    if actor_idx >= state.players.len() {
-        return None;
-    }
-    let player = &state.players[actor_idx];
+/// Real-time Ron and Tsumo points for one tenpai wait tile under Mahjong Soul CN 4-player rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenpaiWaitPoint {
+    pub tile: String,
+    pub left: u8,
+    pub ron_points: Option<u32>,
+    pub tsumo_points: Option<u32>,
+}
 
-    let win_tile_136 = if is_tsumo {
-        state.drawn_tile?
-    } else {
-        // last_discard is (actor, tile) — second slot is the tile.
-        state.last_discard.map(|(_, t)| t)?
-    };
-
-    let evaluator = HandEvaluator3P::new(player.hand.clone(), player.melds.clone());
-
-    let first_turn =
-        is_tsumo && player.discards.is_empty() && state.players.iter().all(|p| p.melds.is_empty());
-
-    let conditions = Conditions {
-        tsumo: is_tsumo,
-        riichi: player.riichi_declared,
-        double_riichi: player.double_riichi_declared,
-        ippatsu: player.ippatsu_cycle,
-        haitei: is_tsumo && state.wall.drawable_count == 0 && !state.is_rinshan_flag,
-        houtei: !is_tsumo && state.wall.drawable_count == 0 && !state.is_rinshan_flag,
-        rinshan: is_tsumo && state.is_rinshan_flag,
-        // Always false on the replay path — see the 4p variant's doc comment.
-        chankan: !is_tsumo && state.pending_kan.is_some(),
-        tsumo_first_turn: first_turn,
-        player_wind: Wind::from((actor + 3 - state.oya) % 3),
-        round_wind: Wind::from(state.round_wind),
-        riichi_sticks: state.riichi_sticks,
-        honba: state.honba as u32,
-        kita_count: player.kita_tiles.len() as u8,
-        is_sanma: true,
-        num_players: 3,
-    };
-
-    let result = evaluator.calc(
-        win_tile_136,
-        state.wall.dora_indicators.clone(),
-        Vec::new(),
-        Some(conditions),
-    );
-    if !result.is_win {
-        return None;
-    }
-    let points = if is_tsumo {
-        let oya_seat = state.oya;
-        if actor == oya_seat {
-            // Dealer tsumo (3p): 2 ko pay.
-            result.tsumo_agari_ko.saturating_mul(2)
-        } else {
-            // Non-dealer tsumo (3p): 1 oya pay + 1 ko pay.
-            result.tsumo_agari_oya.saturating_add(result.tsumo_agari_ko)
+fn mjai_to_tid34_and_aka(mjai: &str) -> Option<(u8, bool)> {
+    let is_red = mjai.ends_with('r');
+    let base = if is_red { &mjai[..mjai.len() - 1] } else { mjai };
+    let idx = match base {
+        "E" => 27,
+        "S" => 28,
+        "W" => 29,
+        "N" => 30,
+        "P" => 31,
+        "F" => 32,
+        "C" => 33,
+        s if s.len() == 2 => {
+            let b = s.as_bytes();
+            if !(b'1'..=b'9').contains(&b[0]) {
+                return None;
+            }
+            let num = b[0] - b'1';
+            let suit = match b[1] {
+                b'm' => 0,
+                b'p' => 9,
+                b's' => 18,
+                _ => return None,
+            };
+            suit + num
         }
-    } else {
-        result.ron_agari
+        _ => return None,
     };
-    Some(HoraScoreInfo {
-        points,
-        han: result.han,
-        fu: result.fu,
-        yakuman: result.yakuman,
-        win_tile: tid_to_mjai(win_tile_136),
-    })
+    Some((idx, is_red && matches!(idx, 4 | 13 | 22)))
+}
+
+fn alloc_tile_136(mjai: &str, next_non_aka_off: &mut [u8; 34]) -> Option<u8> {
+    let (idx, is_aka) = mjai_to_tid34_and_aka(mjai)?;
+    if is_aka {
+        return Some(idx * 4);
+    }
+    let slot = &mut next_non_aka_off[idx as usize];
+    let off = (*slot).min(3);
+    *slot = (*slot + 1).min(3);
+    Some(idx * 4 + off)
+}
+
+fn snapshot_meld_to_ri(m: &MeldSnapshot, next_non_aka_off: &mut [u8; 34]) -> Option<RiMeld> {
+    let mt = match m.kind {
+        MeldKind::Chi => RiMeldType::Chi,
+        MeldKind::Pon => RiMeldType::Pon,
+        MeldKind::Daiminkan => RiMeldType::Daiminkan,
+        MeldKind::Ankan => RiMeldType::Ankan,
+        MeldKind::Kakan => RiMeldType::Kakan,
+    };
+    let mut tiles_136 = Vec::with_capacity(m.tiles.len());
+    for s in &m.tiles {
+        tiles_136.push(alloc_tile_136(s, next_non_aka_off)?);
+    }
+    let opened = !matches!(m.kind, MeldKind::Ankan);
+    let called_136 = m
+        .called_tile
+        .as_deref()
+        .and_then(|ct| {
+            let (c_idx, c_aka) = mjai_to_tid34_and_aka(ct)?;
+            tiles_136
+                .iter()
+                .copied()
+                .find(|&id| id / 4 == c_idx && ((id % 4 == 0 && matches!(c_idx, 4 | 13 | 22)) == c_aka))
+                .or_else(|| tiles_136.iter().copied().find(|&id| id / 4 == c_idx))
+        })
+        .filter(|_| opened);
+    Some(RiMeld::new(mt, tiles_136, opened, m.from_who, called_136))
+}
+
+fn wind_from_bakaze(bakaze: &str) -> Wind {
+    match bakaze {
+        "E" => Wind::from(0),
+        "S" => Wind::from(1),
+        "W" => Wind::from(2),
+        "N" => Wind::from(3),
+        _ => Wind::from(0),
+    }
+}
+
+/// Exact Mahjong Soul CN 4-player yakuman multiplier (handles double yakuman:
+/// 四暗刻单骑, 国士无双十三面, 纯正九莲宝灯, 大四喜, and additive yakuman stacking;
+/// returns 1 for kazoe yakuman).
+fn majsoul_yakuman_multiplier(
+    closed_13: &[u8; 34],
+    melds: &[MeldSnapshot],
+    win_34: u8,
+    is_tsumo: bool,
+    first_turn: bool,
+) -> u32 {
+    let mut ym: u32 = 0;
+    if is_tsumo && first_turn {
+        ym += 1;
+    }
+
+    let is_menzen = melds.iter().all(|m| matches!(m.kind, MeldKind::Ankan));
+    let mut closed_14 = *closed_13;
+    closed_14[win_34 as usize] += 1;
+
+    // 1. Kokushi Musou / Kokushi 13-way wait (2x in Majsoul CN)
+    const YAOCHU: [usize; 13] = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
+    if melds.is_empty()
+        && closed_14.iter().sum::<u8>() == 14
+        && YAOCHU.iter().all(|&i| closed_14[i] >= 1)
+        && closed_14
+            .iter()
+            .enumerate()
+            .all(|(i, &c)| c == 0 || YAOCHU.contains(&i))
+    {
+        if YAOCHU.iter().all(|&i| closed_13[i] == 1) {
+            return ym + 2;
+        }
+        return ym + 1;
+    }
+
+    // 2. Chuuren Poutou / Junsei Chuuren Poutou (9-way wait = 2x in Majsoul CN)
+    if melds.is_empty() && closed_14.iter().sum::<u8>() == 14 {
+        for suit in 0..3 {
+            let base = suit * 9;
+            let suit_sum: u8 = closed_14[base..base + 9].iter().sum();
+            if suit_sum == 14
+                && closed_14[base] >= 3
+                && closed_14[base + 8] >= 3
+                && (1..8).all(|k| closed_14[base + k] >= 1)
+            {
+                let pure_9_wait = closed_13[base] == 3
+                    && closed_13[base + 8] == 3
+                    && (1..8).all(|k| closed_13[base + k] == 1);
+                ym += if pure_9_wait { 2 } else { 1 };
+            }
+        }
+    }
+
+    // 3. Suuankou / Suuankou Tanki (2x in Majsoul CN)
+    if is_menzen {
+        let ankan_count = melds.len();
+        let closed_trips_13 = closed_13.iter().filter(|&&c| c == 3).count();
+        let closed_ones_13 = closed_13.iter().filter(|&&c| c == 1).count();
+        let closed_other_13 = closed_13
+            .iter()
+            .filter(|&&c| c != 0 && c != 1 && c != 3)
+            .count();
+        if ankan_count + closed_trips_13 == 4
+            && closed_ones_13 == 1
+            && closed_other_13 == 0
+            && closed_13[win_34 as usize] == 1
+        {
+            ym += 2;
+        } else if is_tsumo {
+            let closed_trips_14 = closed_14.iter().filter(|&&c| c == 3).count();
+            let closed_pairs_14 = closed_14.iter().filter(|&&c| c == 2).count();
+            let closed_other_14 = closed_14
+                .iter()
+                .filter(|&&c| c != 0 && c != 2 && c != 3)
+                .count();
+            if ankan_count + closed_trips_14 == 4 && closed_pairs_14 == 1 && closed_other_14 == 0 {
+                ym += 1;
+            }
+        }
+    }
+
+    // Build total 34-counts across closed_14 + melds (cap each meld at 3 for set-type checks)
+    let mut total_sets = closed_14;
+    for m in melds {
+        match m.kind {
+            MeldKind::Chi => {
+                for t in &m.tiles {
+                    if let Some((idx, _)) = mjai_to_tid34_and_aka(t) {
+                        total_sets[idx as usize] += 1;
+                    }
+                }
+            }
+            MeldKind::Pon | MeldKind::Daiminkan | MeldKind::Ankan | MeldKind::Kakan => {
+                if let Some(first) = m.tiles.first() {
+                    if let Some((idx, _)) = mjai_to_tid34_and_aka(first) {
+                        total_sets[idx as usize] += 3;
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Daisuushi (2x in Majsoul CN) / Shousuushi (1x)
+    let wind_trips = (27..=30).filter(|&i| total_sets[i] >= 3).count();
+    let wind_pairs = (27..=30).filter(|&i| total_sets[i] == 2).count();
+    if wind_trips == 4 {
+        ym += 2;
+    } else if wind_trips == 3 && wind_pairs == 1 {
+        ym += 1;
+    }
+
+    // 5. Daisangen (1x)
+    if (31..=33).all(|i| total_sets[i] >= 3) {
+        ym += 1;
+    }
+
+    // 6. Tsuuiisou (1x)
+    if (0..27).all(|i| total_sets[i] == 0) {
+        ym += 1;
+    }
+
+    // 7. Ryuuiisou (1x)
+    const GREEN: [usize; 6] = [19, 20, 21, 23, 25, 32];
+    if total_sets
+        .iter()
+        .enumerate()
+        .all(|(i, &c)| c == 0 || GREEN.contains(&i))
+    {
+        ym += 1;
+    }
+
+    // 8. Chinroutou (1x)
+    const ROUTOU: [usize; 6] = [0, 8, 9, 17, 18, 26];
+    if total_sets
+        .iter()
+        .enumerate()
+        .all(|(i, &c)| c == 0 || ROUTOU.contains(&i))
+    {
+        ym += 1;
+    }
+
+    // 9. Suukantsu (1x)
+    let kan_count = melds
+        .iter()
+        .filter(|m| matches!(m.kind, MeldKind::Daiminkan | MeldKind::Ankan | MeldKind::Kakan))
+        .count();
+    if kan_count == 4 {
+        ym += 1;
+    }
+
+    ym.max(1)
+}
+
+/// Evaluate every tenpai wait tile's exact Ron & Tsumo points for `seat` under
+/// Mahjong Soul CN 4-player rules (including red-5 vs normal-5 point differences,
+/// honba, dealer multiplier, riichi / double riichi, and double yakuman).
+pub fn evaluate_tenpai_waits_majsoul_4p(
+    snap: &GameStateSnapshot,
+    seat: u8,
+    hand_13_mjai: &[String],
+    assume_riichi: bool,
+    assume_double_riichi: bool,
+) -> Vec<TenpaiWaitPoint> {
+    let Some(our_player) = snap.players.get(seat as usize) else {
+        return Vec::new();
+    };
+    if hand_13_mjai.len() % 3 != 1 {
+        return Vec::new();
+    }
+
+    // 1. Count all visible physical tiles on the table (zero double-counting).
+    let mut visible_34 = [0u8; 34];
+    let mut visible_aka = [false; 3];
+    let mut mark_visible = |s: &str| {
+        if let Some((idx, is_aka)) = mjai_to_tid34_and_aka(s) {
+            visible_34[idx as usize] = visible_34[idx as usize].saturating_add(1);
+            if is_aka {
+                visible_aka[(idx / 9) as usize] = true;
+            }
+        }
+    };
+
+    for t in &our_player.tehai {
+        mark_visible(t);
+    }
+    for p in &snap.players {
+        for m in &p.melds {
+            for t in &m.tiles {
+                mark_visible(t);
+            }
+        }
+        for d in &p.river {
+            if !d.called {
+                mark_visible(&d.tile);
+            }
+        }
+    }
+    for d in &snap.dora_markers {
+        mark_visible(d);
+    }
+
+    let mut left_34 = [0u8; 34];
+    for i in 0..34 {
+        left_34[i] = 4u8.saturating_sub(visible_34[i]);
+    }
+
+    // 2. Build 136-space hand + melds with exact aka-dora offsets (16/52/88).
+    let mut next_non_aka_off = [0u8; 34];
+    next_non_aka_off[4] = 1;
+    next_non_aka_off[13] = 1;
+    next_non_aka_off[22] = 1;
+
+    let mut closed_13 = [0u8; 34];
+    let mut hand_136 = Vec::with_capacity(hand_13_mjai.len());
+    for s in hand_13_mjai {
+        let Some((idx, _)) = mjai_to_tid34_and_aka(s) else {
+            return Vec::new();
+        };
+        closed_13[idx as usize] += 1;
+        let Some(id136) = alloc_tile_136(s, &mut next_non_aka_off) else {
+            return Vec::new();
+        };
+        hand_136.push(id136);
+    }
+
+    let mut ri_melds = Vec::with_capacity(our_player.melds.len());
+    for m in &our_player.melds {
+        let Some(rm) = snapshot_meld_to_ri(m, &mut next_non_aka_off) else {
+            return Vec::new();
+        };
+        ri_melds.push(rm);
+    }
+
+    let evaluator = HandEvaluator::new(hand_136, ri_melds);
+    if !evaluator.is_tenpai() {
+        return Vec::new();
+    }
+
+    let mut wait_34s: Vec<u8> = evaluator
+        .get_waits_u8()
+        .into_iter()
+        .filter(|&t| (t as usize) < 34 && closed_13[t as usize] < 4)
+        .collect();
+    wait_34s.sort_unstable();
+    wait_34s.dedup();
+    if wait_34s.is_empty() {
+        return Vec::new();
+    }
+
+    let dora_ind_136: Vec<u8> = snap
+        .dora_markers
+        .iter()
+        .filter_map(|s| mjai_to_tid34_and_aka(s).map(|(idx, _)| idx * 4 + 1))
+        .collect();
+
+    let is_menzen = our_player
+        .melds
+        .iter()
+        .all(|m| matches!(m.kind, MeldKind::Ankan));
+    let is_oya = seat == snap.oya;
+    let player_wind = Wind::from((seat + 4 - snap.oya) % 4);
+    let round_wind = wind_from_bakaze(&snap.bakaze);
+    let honba = snap.honba as u32;
+
+    let score_probe = |win_136: u8, win_34: u8| -> (Option<u32>, Option<u32>) {
+        let cond_ron = Conditions {
+            tsumo: false,
+            riichi: is_menzen && assume_riichi,
+            double_riichi: is_menzen && assume_double_riichi,
+            player_wind,
+            round_wind,
+            honba,
+            num_players: 4,
+            ..Conditions::default()
+        };
+        let res_ron = evaluator.calc(
+            win_136,
+            dora_ind_136.clone(),
+            Vec::new(),
+            Some(cond_ron),
+        );
+        let ron_pt = if res_ron.is_win {
+            if res_ron.yakuman {
+                let ym = majsoul_yakuman_multiplier(&closed_13, &our_player.melds, win_34, false, false);
+                let base = if is_oya { 48_000 } else { 32_000 };
+                Some(base * ym + 300 * honba)
+            } else {
+                Some(res_ron.ron_agari)
+            }
+        } else {
+            None
+        };
+
+        let cond_tsumo = Conditions {
+            tsumo: true,
+            riichi: is_menzen && assume_riichi,
+            double_riichi: is_menzen && assume_double_riichi,
+            player_wind,
+            round_wind,
+            honba,
+            num_players: 4,
+            ..Conditions::default()
+        };
+        let res_tsumo = evaluator.calc(
+            win_136,
+            dora_ind_136.clone(),
+            Vec::new(),
+            Some(cond_tsumo),
+        );
+        let tsumo_pt = if res_tsumo.is_win {
+            if res_tsumo.yakuman {
+                let ym = majsoul_yakuman_multiplier(
+                    &closed_13,
+                    &our_player.melds,
+                    win_34,
+                    true,
+                    false,
+                );
+                let base = if is_oya { 48_000 } else { 32_000 };
+                Some(base * ym + 300 * honba)
+            } else if is_oya {
+                Some(res_tsumo.tsumo_agari_ko.saturating_mul(3))
+            } else {
+                Some(
+                    res_tsumo
+                        .tsumo_agari_oya
+                        .saturating_add(res_tsumo.tsumo_agari_ko.saturating_mul(2)),
+                )
+            }
+        } else {
+            None
+        };
+
+        (ron_pt, tsumo_pt)
+    };
+
+    let mut out = Vec::with_capacity(wait_34s.len() + 2);
+    for t in wait_34s {
+        if matches!(t, 4 | 13 | 22) {
+            let suit = (t / 9) as usize;
+            let red_name = ["5mr", "5pr", "5sr"][suit];
+            let norm_name = ["5m", "5p", "5s"][suit];
+            let total_left = left_34[t as usize];
+            let r_left = if visible_aka[suit] || total_left == 0 {
+                0
+            } else {
+                1
+            };
+            let n_left = total_left.saturating_sub(r_left);
+            let norm_136 = t * 4 + next_non_aka_off[t as usize].min(3).max(1);
+
+            if r_left > 0 && n_left > 0 {
+                let (r_ron, r_tsumo) = score_probe(t * 4, t);
+                out.push(TenpaiWaitPoint {
+                    tile: red_name.to_string(),
+                    left: r_left,
+                    ron_points: r_ron,
+                    tsumo_points: r_tsumo,
+                });
+                let (n_ron, n_tsumo) = score_probe(norm_136, t);
+                out.push(TenpaiWaitPoint {
+                    tile: norm_name.to_string(),
+                    left: n_left,
+                    ron_points: n_ron,
+                    tsumo_points: n_tsumo,
+                });
+            } else if r_left > 0 {
+                let (r_ron, r_tsumo) = score_probe(t * 4, t);
+                out.push(TenpaiWaitPoint {
+                    tile: red_name.to_string(),
+                    left: r_left,
+                    ron_points: r_ron,
+                    tsumo_points: r_tsumo,
+                });
+            } else {
+                let (n_ron, n_tsumo) = score_probe(norm_136, t);
+                out.push(TenpaiWaitPoint {
+                    tile: norm_name.to_string(),
+                    left: n_left,
+                    ron_points: n_ron,
+                    tsumo_points: n_tsumo,
+                });
+            }
+        } else {
+            let norm_136 = t * 4 + next_non_aka_off[t as usize].min(3);
+            let (ron_pt, tsumo_pt) = score_probe(norm_136, t);
+            out.push(TenpaiWaitPoint {
+                tile: tid34_to_mjai(t),
+                left: left_34[t as usize],
+                ron_points: ron_pt,
+                tsumo_points: tsumo_pt,
+            });
+        }
+    }
+    out
 }
 
 /// Tenpai check + waits for a hand string in `riichienv` MPSZ notation
@@ -682,111 +1088,67 @@ mod tests {
         assert_eq!(tid34_to_mjai(33), "C");
     }
 
-    /// 3p analogue of `chiitoitsu_state`. Seeded wall + cleared
-    /// dora_indicators keep `dora_count` at 0 across calls, so han depends
-    /// only on the explicit hand / win-tile shape we configure — no
-    /// flake from random dora landing on a hand tile.
-    ///
-    /// Hand is mixed suits + honor to avoid incidental chinitsu/honitsu
-    /// han adding to the chiitoitsu base. All tiles are valid in the 3p
-    /// wall (3p ships only 1m/9m of manzu, so this hand keeps to pinzu /
-    /// souzu / honors).
-    fn chiitoitsu_state_3p(actor: u8, oya: u8) -> GameState3P {
-        let rule = riichienv_core::rule::GameRule::default_tenhou();
-        let mut s = GameState3P::new(0, true, Some(42), 0, rule);
-        s.oya = oya;
-        s.round_wind = 0; // East
-        s.honba = 0;
-        s.riichi_sticks = 0;
-        s.is_first_turn = false;
-        s.wall.dora_indicators.clear();
-
-        // Same trap as the 4p fixture: the deal leaves a tile in `drawn_tile`
-        // that `evaluate_hora_3p` would read as the winning tile. The seed makes
-        // it deterministic rather than harmless — clear it, so a future test can
-        // assert "no win tile" without silently depending on what seed 42 dealt.
-        s.drawn_tile = None;
-        s.last_discard = None;
-
-        // 1p 1p 2p 2p 3p 3p 4p 4p 1s 1s S S + 8p (lone — chiitoitsu wait).
-        // South pair (not round wind, not the actor's seat wind for any
-        // oya choice in 3p with E round) avoids yakuhai. 1s and 1p
-        // terminals block tanyao; mixed suits block honitsu/chinitsu.
-        // 8p second copy (id 65) is the win tile.
-        let hand = vec![
-            36, 37, // 1p 1p
-            40, 41, // 2p 2p
-            44, 45, // 3p 3p
-            48, 49, // 4p 4p
-            72, 73, // 1s 1s
-            112, 113, // S S (28*4=112)
-            64,  // 8p (lone — chiitoitsu wait)
-        ];
-        s.players[actor as usize].hand = hand;
-
-        // Non-actor sentinel discard so first-turn workaround sees a
-        // non-empty river and skips tenhou/chiihou (matches the 4p
-        // helper's reasoning).
-        let other = (actor + 1) % 3;
-        s.players[other as usize].discards.push(0);
-
-        s
-    }
-
-    /// Regression: 3p ron honba pays 200 per stick (2 ko × 100), not 4p's
-    /// 300. `evaluate_hora_3p` previously routed through the 4p
-    /// `HandEvaluator`, whose `calc()` calls `calculate_score(..., 4)` —
-    /// so `honba_ron = honba * 100 * (4 - 1) = 300`. Switching to
-    /// `HandEvaluator3P` fixes this at the source by passing `3`.
     #[test]
-    fn evaluate_hora_3p_ron_honba_is_200_per_stick() {
-        let mut s0 = chiitoitsu_state_3p(0, 1); // non-dealer
-        s0.last_discard = Some((2, 65)); // seat 2 discards 2nd 8p
-        let mut s1 = chiitoitsu_state_3p(0, 1);
-        s1.honba = 1;
-        s1.last_discard = Some((2, 65));
+    fn majsoul_tenpai_waits_distinguishes_red5_and_takame() {
+        use crate::game_state::snapshot::{Phase, PlayerSnapshot};
 
-        let no_honba = evaluate_hora_3p(&s0, 0, false).expect("winning shape");
-        let with_honba = evaluate_hora_3p(&s1, 0, false).expect("winning shape");
+        // Non-dealer (seat 1, oya 0), East 1, 0 honba, dora indicator 9z -> C (not in hand).
+        // Hand: 234m 234p 34s 678p 99s -> waits on 2s (sanshoku+pinfu = 3 han) and 5s/5sr (pinfu = 1 han / +aka = 2 han).
+        let tehai: Vec<String> = [
+            "2m", "3m", "4m", "2p", "3p", "4p", "3s", "4s", "6p", "7p", "8p", "9s", "9s",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        let make_p = |seat: u8, t: Vec<String>| PlayerSnapshot {
+            seat,
+            tehai: t,
+            melds: Vec::new(),
+            river: Vec::new(),
+            score: 25_000,
+            riichi_declared: false,
+            riichi_stage: false,
+            double_riichi: false,
+            riichi_declaration_index: None,
+            drawn_tile: None,
+        };
+        let snap = GameStateSnapshot {
+            bakaze: "E".into(),
+            kyoku: 1,
+            honba: 0,
+            kyotaku: 0,
+            oya: 0,
+            current_player: 0,
+            turn_count: 4,
+            phase: Phase::WaitAct,
+            is_done: false,
+            num_players: 4,
+            players: vec![
+                make_p(0, vec!["?".into(); 13]),
+                make_p(1, tehai.clone()),
+                make_p(2, vec!["?".into(); 13]),
+                make_p(3, vec!["?".into(); 13]),
+            ],
+            dora_markers: vec!["F".into()],
+            our_seat: Some(1),
+        };
 
-        // Chiitoitsu (2 han) 25 fu non-dealer ron base:
-        //   base = 25 * 2^(2+2) = 400; ron = ceil_100(400 * 4) = 1600.
-        assert_eq!(no_honba.points, 1600, "chiitoitsu non-dealer ron base");
-        // 3p honba on ron = 100 * (3 - 1) = 200, not 4p's 300.
-        assert_eq!(with_honba.points, 1800, "should be 1600 + 200");
-        assert_eq!(with_honba.points - no_honba.points, 200);
-    }
+        let waits = evaluate_tenpai_waits_majsoul_4p(&snap, 1, &tehai, false, false);
+        // Expect 2s (x4), 5sr (x1), 5s (x3)
+        assert_eq!(waits.len(), 3, "got {waits:?}");
+        assert_eq!(waits[0].tile, "2s");
+        assert_eq!(waits[0].left, 4);
+        assert_eq!(waits[0].ron_points, Some(3900)); // Pinfu(1)+Sanshoku(2) 30fu = 3900
+        assert_eq!(waits[0].tsumo_points, Some(5200)); // MenzenTsumo+Pinfu+Sanshoku 4han 20fu = 1300*2+2600 = 5200
 
-    /// Regression: kita han now flows into the score. The 4p
-    /// `HandEvaluator` never reads `conditions.kita_count` — its
-    /// `YakuContext` has no `nukidora_count` field — so every nukidora
-    /// silently dropped to 0 han at scoring time, and a winning hand with
-    /// 2 kita scored as if it had 0. `HandEvaluator3P` adds nukidora via
-    /// `yaku_3p::calculate_yaku_3p`.
-    #[test]
-    fn evaluate_hora_3p_kita_han_counts_in_score() {
-        let mut s = chiitoitsu_state_3p(0, 1); // non-dealer
+        assert_eq!(waits[1].tile, "5sr");
+        assert_eq!(waits[1].left, 1);
+        assert_eq!(waits[1].ron_points, Some(2000)); // Pinfu(1)+Aka(1) 30fu = 2000
+        assert_eq!(waits[1].tsumo_points, Some(2700)); // MenzenTsumo+Pinfu+Aka 3han 20fu = 700*2+1300 = 2700
 
-        // 2 kita already declared by this seat. Values aren't read by the
-        // evaluator (only `kita_tiles.len()` feeds `kita_count`), but pick
-        // valid North tile ids for realism.
-        s.players[0].kita_tiles = vec![120, 121];
-
-        // Tsumo on 8p (second copy). Mirror the 4p test pattern by also
-        // pushing the drawn tile into hand — the evaluator handles a
-        // 14-tile hand by skipping the internal `hand_14.add(win_tile)`.
-        s.drawn_tile = Some(65);
-        s.players[0].hand.push(65);
-
-        // Own discard so the first-turn workaround doesn't fire chiihou.
-        s.players[0].discards.push(0);
-
-        let info = evaluate_hora_3p(&s, 0, true).expect("winning shape");
-
-        // chiitoitsu (2) + menzen tsumo (1) + 2 nukidora = 5 han = mangan.
-        assert_eq!(info.han, 5, "chiitoitsu+tsumo+2 nukidora = 5 han");
-
-        // 3p non-dealer mangan tsumo: pay_oya 4000 + pay_ko 2000 = 6000.
-        assert_eq!(info.points, 6_000);
+        assert_eq!(waits[2].tile, "5s");
+        assert_eq!(waits[2].left, 3);
+        assert_eq!(waits[2].ron_points, Some(1000)); // Pinfu(1) 30fu = 1000
+        assert_eq!(waits[2].tsumo_points, Some(1500)); // MenzenTsumo+Pinfu 2han 20fu = 400*2+700 = 1500
     }
 }
