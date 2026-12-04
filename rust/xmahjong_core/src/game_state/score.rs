@@ -52,7 +52,7 @@ pub fn calculate_score(
 ///
 /// The actor's hand is taken from `state.players[actor].hand` (136-space),
 /// melds from `state.players[actor].melds`. The winning tile is
-/// `state.last_discard.0` for ron and `state.drawn_tile` for tsumo. Dora
+/// `state.last_discard.1` for ron and `state.drawn_tile` for tsumo. Dora
 /// indicators come from `state.wall.dora_indicators`; ura dora is left
 /// empty (only revealed after the platform accepts the win).
 ///
@@ -123,6 +123,23 @@ pub fn evaluate_hora_4p(state: &GameState, actor: u8, is_tsumo: bool) -> Option<
     );
     if !result.is_win {
         return None;
+    }
+    if first_turn {
+        let mut full_hand = evaluator.hand.counts;
+        let win = win_tile_136 / 4;
+        if full_hand.iter().sum::<u8>() == 13 {
+            full_hand[win as usize] += 1;
+        }
+        let dealer = actor == state.oya;
+        let multiple = first_draw_yakuman(&full_hand, win, dealer);
+        return Some(HoraScoreInfo {
+            points: (if dealer { 48_000 } else { 32_000 }) * multiple
+                + 300 * u32::from(state.honba),
+            han: 13 * multiple,
+            fu: result.fu,
+            yakuman: true,
+            win_tile: tid_to_mjai(win_tile_136),
+        });
     }
     let points = if is_tsumo {
         let oya_seat = state.oya;
@@ -386,6 +403,22 @@ fn majsoul_yakuman_multiplier(
     }
 
     ym.max(1)
+}
+
+/// On tenhou, Mahjong Soul treats whichever tile gives the highest score as the
+/// draw. On chiihou, the non-dealer's actual first draw determines the wait.
+fn first_draw_yakuman(full_hand: &[u8; 34], drawn: u8, dealer: bool) -> u32 {
+    full_hand
+        .iter()
+        .enumerate()
+        .filter(|&(i, &count)| count > 0 && (dealer || i == usize::from(drawn)))
+        .map(|(i, _)| {
+            let mut before = *full_hand;
+            before[i] -= 1;
+            majsoul_yakuman_multiplier(&before, &[], i as u8, true, true)
+        })
+        .max()
+        .unwrap_or(1)
 }
 
 /// Extra yaku known for the tile currently offered for a win. Other wait rows
@@ -661,14 +694,14 @@ fn score_waits(key: &WaitScoreKey) -> Vec<TenpaiWaitPoint> {
             Some(cond_tsumo),
         );
         let tsumo_pt = if res_tsumo.is_win {
-            if res_tsumo.yakuman {
-                let ym = majsoul_yakuman_multiplier(
-                    &closed_13,
-                    &key.melds,
-                    win_34,
-                    true,
-                    tsumo.is_some_and(|w| w.first_turn),
-                );
+            if tsumo.is_some_and(|w| w.first_turn) || res_tsumo.yakuman {
+                let ym = if tsumo.is_some_and(|w| w.first_turn) {
+                    let mut full_hand = closed_13;
+                    full_hand[win_34 as usize] += 1;
+                    first_draw_yakuman(&full_hand, win_34, is_oya)
+                } else {
+                    majsoul_yakuman_multiplier(&closed_13, &key.melds, win_34, true, false)
+                };
                 let base = if is_oya { 48_000 } else { 32_000 };
                 Some(base * ym + 300 * honba)
             } else if is_oya {
@@ -1151,6 +1184,28 @@ mod tests {
             (4, 40, 12_600, "5mr"),
             "riichi+ippatsu+dora+aka dealer ron must score 12600 with honba=2",
         );
+    }
+
+    #[test]
+    fn tenhou_chooses_the_best_winning_tile_but_chiihou_uses_the_draw() {
+        // In each hand the physical draw completes a single-yakuman wait.
+        // Reassigning the drawn tile yields the double version, plus tenhou.
+        let mut kokushi = [0; 34];
+        for i in [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33] {
+            kokushi[i] = 1;
+        }
+        kokushi[33] = 2;
+        let mut nine_gates = [0; 34];
+        nine_gates[..9].copy_from_slice(&[3, 1, 1, 1, 2, 1, 1, 1, 3]);
+        let mut four_triplets = [0; 34];
+        for i in [0, 10, 20, 31] {
+            four_triplets[i] = 3;
+        }
+        four_triplets[32] = 2;
+        for hand in [kokushi, nine_gates, four_triplets] {
+            assert_eq!(first_draw_yakuman(&hand, 0, true), 3);
+            assert_eq!(first_draw_yakuman(&hand, 0, false), 2);
+        }
     }
 
     #[test]
