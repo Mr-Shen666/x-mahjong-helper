@@ -116,7 +116,7 @@ impl HelperSession {
             bot: None,
             mortal: None,
             mortal_enabled: true,
-            model_name: "style_reach_high".to_string(),
+            model_name: "mortal_v4".to_string(),
             last_snapshot: None,
             wait_cache: Default::default(),
             offered_win: None,
@@ -153,7 +153,7 @@ impl HelperSession {
                 }
             }
         } else {
-            self.model_name = "style_reach_high".to_string();
+            self.model_name = "mortal_v4".to_string();
         }
     }
 
@@ -564,8 +564,8 @@ impl HelperSession {
                 if self.mortal_enabled {
                     self.mortal = Some(MortalAdapter::new(seat));
                     self.bot = None;
-                    self.model_name = "style_reach_high".to_string();
-                    self.status = format!("Mortal style_reach_high 已就绪 (座位{seat})");
+                    self.model_name = "mortal_v4".to_string();
+                    self.status = format!("Mortal v4 已就绪 (座位{seat})");
                     info!("Mortal v4 adapter initialized for seat={seat}");
                 } else {
                     self.mortal = None;
@@ -637,7 +637,7 @@ impl HelperSession {
                     };
                     adapter.feed(&synth);
                     self.mortal = Some(adapter);
-                    self.model_name = "style_reach_high".to_string();
+                    self.model_name = "mortal_v4".to_string();
                     self.status = format!("Mortal 已自动恢复 (座位{seat})");
                 } else if let Ok(engine) = native_bot::defaults::engine(4, seat) {
                     self.bot = Some(engine);

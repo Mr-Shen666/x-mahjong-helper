@@ -13,7 +13,7 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 /**
- * Runs the exported Mortal v4 `style_reach_high.onnx` model on Android CPU via ONNX Runtime.
+ * Runs the exported Mortal v4 `mortal_v4.onnx` model on Android CPU via ONNX Runtime.
  * Input:  obs float32[1, 1012, 34]
  * Output: va  float32[1, 47]
  */
@@ -45,6 +45,8 @@ class MortalOnnxRunner(context: Context) : AutoCloseable {
     }
 
     private fun ensureModelFile(context: Context, assetName: String): File {
+        // Remove legacy cached model from previous releases so in-place upgrades don't waste storage
+        File(context.filesDir, LEGACY_ASSET_NAME).takeIf { it.isFile }?.delete()
         val modelFile = File(context.filesDir, assetName)
         val assetDigest = context.assets.open(assetName).use(::sha256)
         if (modelFile.isFile && assetDigest.contentEquals(modelFile.inputStream().use(::sha256))) {
@@ -111,7 +113,8 @@ class MortalOnnxRunner(context: Context) : AutoCloseable {
 
     companion object {
         private const val TAG = "MortalOnnxRunner"
-        private const val ASSET_NAME = "style_reach_high.onnx"
+        private const val ASSET_NAME = "mortal_v4.onnx"
+        private const val LEGACY_ASSET_NAME = "style_reach_high.onnx"
         private const val EXPECTED_OBS_LEN = 1012 * 34
     }
 }

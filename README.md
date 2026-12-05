@@ -4,7 +4,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/Mr-Shen666/x-mahjong-helper)](../../releases/latest)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE.txt)
 
-专为安卓手机打造的 **雀魂国服 · 四人麻将** 离线 AI 实时辅助工具。内置 **Mortal v4 (`style_reach_high`)** 本地推理引擎与 Rust 协议解析核心，免 Root、免 CA 证书、免代理/VPN，安装即用。
+专为安卓手机打造的 **雀魂国服 · 四人麻将** 离线 AI 实时辅助工具。内置 **Mortal v4 (`shinkuan/Mortal_v4` · `model_v4_20240308_best_min`)** 本地推理引擎与 Rust 协议解析核心，免 Root、免 CA 证书、免代理/VPN，安装即用。
 
 > **免责声明**：本项目仅供学习、复盘与技术研究交流使用。请理性使用并遵守相关平台规则，任何账号相关风险由使用者自行承担。
 
@@ -16,7 +16,7 @@
   - 内置全屏横屏雀魂国服 WebView 环境，自动注入协议拦截脚本，无需 Root、无需安装 CA 证书、无需配置代理或 VPN。
   - 固定 Release 签名密钥，后续版本可直接覆盖安装，保留雀魂登录状态。
 - **离线 AI 实时推荐（MAKA 风格提示）**
-  - 搭载 `jjeyxb/mia-mortal-style` 的 **`style_reach_high`** 模型（INT8 量化 ONNX），通过 ONNX Runtime 在手机端全程本地离线推理。
+  - 搭载 [`shinkuan/Mortal_v4`](https://github.com/shinkuan/Mortal_v4) 最新版 **Mortal v4** 模型（[`shinkuan/Mortal_20240308`](https://huggingface.co/shinkuan/Mortal_20240308) `model_v4_20240308_best_min.pth`，54 层 256 通道，线性层 INT8 量化 ONNX），通过 ONNX Runtime 在手机端全程本地离线推理。
   - 出牌（打）、吃、碰、杠（含二阶段杠牌推理）、立直、跳过、自摸 / 荣等操作提示统一对齐 **雀魂国服 MAKA 牌谱分析** 样式与高亮风格。
   - 支持无损保序帧转发、断线重连恢复与读秒预算控制，复杂局势下依然稳定同步。
 - **可拖拽精简悬浮窗（HUD）**
@@ -55,7 +55,7 @@ Rust 核心库 (xmahjong_core)
   └── 1012×34 观测特征编码 (mortal_obs)
         │
         ▼
-ONNX Runtime Android (MortalOnnxRunner.kt / style_reach_high.onnx)
+ONNX Runtime Android (MortalOnnxRunner.kt / mortal_v4.onnx)
         │
         ├──▶ Jetpack Compose 悬浮窗 (HelperHudOverlay.kt)
         └──▶ 智能托管控制器 (MajsoulAutoPlayer.kt)
@@ -106,8 +106,8 @@ ONNX Runtime Android (MortalOnnxRunner.kt / style_reach_high.onnx)
 
    ```bash
    python scripts/export_mortal_onnx.py \
-     --pth /tmp/style_reach_high.pth \
-     --out android/app/src/main/assets/style_reach_high.onnx
+     --pth /tmp/model_v4_20240308_best_min.pth \
+     --out android/app/src/main/assets/mortal_v4.onnx
    ```
 
 2. **编译 Rust JNI 动态库**（`arm64-v8a` & `armeabi-v7a`）：
@@ -145,7 +145,7 @@ ONNX Runtime Android (MortalOnnxRunner.kt / style_reach_high.onnx)
 
 感谢以下开源项目与模型工作对本项目的启发或支持：
 
-- [Mortal](https://github.com/Equim-chan/Mortal) / [`jjeyxb/mia-mortal-style`](https://huggingface.co/jjeyxb/mia-mortal-style)（AI 模型权重）
+- [Mortal](https://github.com/Equim-chan/Mortal) / [`shinkuan/Mortal_v4`](https://github.com/shinkuan/Mortal_v4) / [`shinkuan/Mortal_20240308`](https://huggingface.co/shinkuan/Mortal_20240308)（Mortal v4 AI 模型权重）
 - [Akagi v3](https://github.com/Shinkuan/Akagi) / [Washizu](https://github.com/nanomena/Washizu)（协议桥接与自动化架构参考）
 - [RiichiEnv (`riichienv-core`)](https://github.com/smly/RiichiEnv)（立直麻将核心状态与点数计算）
 - [mahjong-helper](https://github.com/EndlessCheng/mahjong-helper)（麻将分析算法参考）

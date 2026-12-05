@@ -30,7 +30,7 @@ pub enum SecondPassUpdate {
 
 /// Maintains a pure-Rust Mortal v4 `PlayerState` (from `libriichi`) for 4-player games,
 /// producing exact `(1012, 34)` float32 observations, decoding the 47-float `(V, A[46])`
-/// ONNX output of `style_reach_high.pth`, and supporting true 2-pass Mortal inference
+/// ONNX output of `model_v4_20240308_best_min.pth` (Mortal v4), and supporting true 2-pass Mortal inference
 /// for both optimal Riichi discard selection and multi-candidate Kan selection.
 pub struct MortalAdapter {
     state: PlayerState,

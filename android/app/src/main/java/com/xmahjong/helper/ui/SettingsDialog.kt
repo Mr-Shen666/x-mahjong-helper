@@ -234,7 +234,7 @@ fun HelperSettingsDialog(
                 }
 
                 Text(
-                    text = "X麻将助手 v$coreVersion · 雀魂国服 · 四人麻将 (style_reach_high)",
+                    text = "X麻将助手 v$coreVersion · 雀魂国服 · 四人麻将 (Mortal v4)",
                     fontSize = 10.sp,
                     color = Color(0xFF64748B)
                 )

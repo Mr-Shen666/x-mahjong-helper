@@ -32,18 +32,18 @@ jobs:
       - name: Install protobuf compiler (for liqi.proto)
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
-      - name: Setup Python 3.12 & export style_reach_high.pth -> ONNX
+      - name: Setup Python 3.12 & export Mortal v4 .pth -> ONNX
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Download & convert style_reach_high.pth to INT8 ONNX
+      - name: Download & convert Mortal v4 model to INT8 ONNX
         run: |
           pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
           pip install --no-cache-dir onnx onnxscript onnxruntime
           python scripts/export_mortal_onnx.py \
-            --pth /tmp/style_reach_high.pth \
-            --out android/app/src/main/assets/style_reach_high.onnx
+            --pth /tmp/model_v4_20240308_best_min.pth \
+            --out android/app/src/main/assets/mortal_v4.onnx
 
       - name: Setup Rust toolchain with Android targets
         uses: dtolnay/rust-toolchain@stable

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Export a Mortal v4 PyTorch checkpoint (e.g. jjeyxb/mia-mortal-style style_reach_high.pth)
+Export a Mortal v4 PyTorch checkpoint (default: shinkuan/Mortal_20240308 model_v4_20240308_best_min.pth)
 to an optimized ONNX model for Android ONNX Runtime.
 
 Input:  obs  float32[1, 1012, 34]
@@ -16,7 +16,7 @@ import torch
 from torch import Tensor, nn
 
 DEFAULT_HF_URL = (
-    "https://huggingface.co/jjeyxb/mia-mortal-style/resolve/main/style_reach_high.pth"
+    "https://huggingface.co/shinkuan/Mortal_20240308/resolve/main/model_v4_20240308_best_min.pth"
 )
 ACTION_SPACE = 46
 
@@ -174,11 +174,13 @@ def download_if_needed(url: str, dest: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export Mortal v4 .pth to ONNX for Android")
-    parser.add_argument("--pth", default="style_reach_high.pth", help="Path to .pth checkpoint")
+    parser.add_argument(
+        "--pth", default="model_v4_20240308_best_min.pth", help="Path to .pth checkpoint"
+    )
     parser.add_argument("--url", default=DEFAULT_HF_URL, help="Download URL if --pth is missing")
     parser.add_argument(
         "--out",
-        default="android/app/src/main/assets/style_reach_high.onnx",
+        default="android/app/src/main/assets/mortal_v4.onnx",
         help="Output ONNX file path",
     )
     parser.add_argument(
@@ -194,8 +196,8 @@ def main() -> None:
     state = torch.load(args.pth, map_location="cpu", weights_only=True)
     cfg = state.get("config", {})
     version = cfg.get("control", {}).get("version", 4)
-    num_blocks = cfg.get("resnet", {}).get("num_blocks", 40)
-    conv_channels = cfg.get("resnet", {}).get("conv_channels", 192)
+    num_blocks = cfg.get("resnet", {}).get("num_blocks", 54)
+    conv_channels = cfg.get("resnet", {}).get("conv_channels", 256)
     print(f"Detected Mortal v{version}: conv_channels={conv_channels}, num_blocks={num_blocks}")
     assert version == 4, f"Expected Mortal v4 checkpoint, got v{version}"
 

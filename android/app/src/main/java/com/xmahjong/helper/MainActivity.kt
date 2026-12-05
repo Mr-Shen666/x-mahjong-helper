@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Load style_reach_high.onnx on a background thread so startup stays instant
+        // Load mortal_v4.onnx on a background thread so startup stays instant
         Thread({
             val runner = MortalOnnxRunner(applicationContext)
             mortalRunner = runner

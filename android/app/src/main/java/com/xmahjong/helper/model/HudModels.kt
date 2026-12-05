@@ -79,6 +79,6 @@ data class HudPayload(
     val waits: List<WaitUi> = emptyList(),
     @SerialName("bot_ready") val botReady: Boolean = false,
     @SerialName("bot_forced") val botForced: Boolean = false,
-    @SerialName("model_name") val modelName: String = "style_reach_high",
+    @SerialName("model_name") val modelName: String = "mortal_v4",
     @SerialName("bot_candidates") val botCandidates: List<BotCandidateUi> = emptyList()
 )
