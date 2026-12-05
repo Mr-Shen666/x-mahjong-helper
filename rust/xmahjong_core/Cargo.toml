@@ -1,6 +1,6 @@
 [package]
 name = "xmahjong_core"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 license = "Apache-2.0"
 description = "Android JNI core library for X麻将助手 (Mahjong Soul CN 4-player protocol bridge, live game analysis, and embedded AI inference)."
