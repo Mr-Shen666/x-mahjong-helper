@@ -233,8 +233,8 @@ def main() -> None:
         from onnxruntime.quantization import QuantType, quantize_dynamic
 
         # Only dynamically quantize Linear (MatMul/Gemm) layers, keeping 1D Conv layers in FP32:
-        # ARM ONNX Runtime lacks fast 1D ConvInteger kernels and 40-block ResNet uint8 Conv
-        # quantization introduces cumulative Q-value drift while running slower than NEON FP32.
+        # ARM ONNX Runtime lacks fast 1D ConvInteger kernels and ResNet uint8 Conv quantization
+        # introduces cumulative Q-value drift while running slower than NEON FP32.
         print(f"Quantizing ONNX Linear heads (MatMul/Gemm QUInt8) -> {args.out} ...")
         quantize_dynamic(
             model_input=fp32_path,

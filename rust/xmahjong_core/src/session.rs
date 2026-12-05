@@ -1,6 +1,5 @@
 use crate::analysis::{shanten::shanten_from_counts, snapshot_adapter::hand_from_tehai};
-use crate::autoplay::budget::{self, SharedTimeBudget};
-use crate::bridge::{majsoul::parser as ms_parser, Bridge, Direction, MajsoulBridge};
+use crate::bridge::{Bridge, Direction, MajsoulBridge};
 use crate::config::Platform;
 use crate::game_state::{
     convert,
@@ -8,7 +7,7 @@ use crate::game_state::{
     snapshot::GameStateSnapshot,
     tracker::GameTracker,
 };
-use crate::mortal_adapter::{MortalAdapter, SecondPassUpdate};
+use crate::mortal_adapter::MortalAdapter;
 use crate::schema::MjaiEvent;
 use native_bot::engine::{BotAction, Engine};
 use serde::Serialize;
@@ -55,7 +54,6 @@ pub struct HudPayload {
     pub game_ended: bool,
     pub decision_seq: u64,
     pub lobby_ws_id: Option<u32>,
-    pub budget_ms: Option<u32>,
     pub status: String,
     pub frames_seen: u64,
     pub events_seen: u64,
@@ -95,10 +93,6 @@ pub struct HelperSession {
     last_candidates: Vec<BotCandidateUi>,
     last_forced: bool,
     wire_ops: Vec<WireOp>,
-    time_budget: SharedTimeBudget,
-    pending_furiten_on_pass: bool,
-    temp_furiten: bool,
-    riichi_furiten: bool,
     lobby_ws_id: Option<u32>,
     client_version_string: String,
     decision_seq: u64,
@@ -124,10 +118,6 @@ impl HelperSession {
             last_candidates: Vec::new(),
             last_forced: false,
             wire_ops: Vec::new(),
-            time_budget: budget::new_shared(),
-            pending_furiten_on_pass: false,
-            temp_furiten: false,
-            riichi_furiten: false,
             lobby_ws_id: None,
             client_version_string: String::new(),
             decision_seq: 0,
@@ -143,24 +133,8 @@ impl HelperSession {
         if !enabled {
             self.mortal = None;
             self.model_name = "xmh-native4p".to_string();
-            // If Mortal failed to load after a 4p match already started, spin up fallback bot immediately
-            if self.bot.is_none() && !self.game_ended {
-                if let Some(seat) = self.tracker.our_seat() {
-                    if let Ok(engine) = native_bot::defaults::engine(4, seat) {
-                        self.bot = Some(engine);
-                        self.status = format!("内置模型已就绪 (座位{seat})");
-                    }
-                }
-            }
         } else {
             self.model_name = "mortal_v4".to_string();
-        }
-    }
-
-    pub fn close_ws(&mut self, ws_id: u32) {
-        self.bridges.remove(&ws_id);
-        if self.lobby_ws_id == Some(ws_id) {
-            self.lobby_ws_id = None;
         }
     }
 
@@ -196,44 +170,22 @@ impl HelperSession {
     }
 
     pub fn submit_reach_output(&mut self, va: &[f32]) -> String {
-        let update = self
-            .mortal
-            .as_mut()
-            .and_then(|mortal| mortal.decode_second_pass_va(va));
-        if self.mortal.is_some() {
-            match update {
-                Some(SecondPassUpdate::Reach { tile, tsumogiri }) => {
-                    if let Some(top) = self.last_candidates.first_mut() {
-                        if top.action == "reach" {
-                            top.tile = Some(tile);
-                            top.tsumogiri = tsumogiri;
-                        }
-                    }
-                }
-                Some(SecondPassUpdate::Kan {
-                    action,
-                    tile,
-                    consumed,
-                }) => {
-                    if let Some(top) = self.last_candidates.first_mut() {
-                        top.action = action;
+        if let Some(mortal) = self.mortal.as_mut() {
+            if let Some((tile, tsumogiri)) = mortal.decode_reach_va(va) {
+                if let Some(top) = self.last_candidates.first_mut() {
+                    if top.action == "reach" {
                         top.tile = Some(tile);
-                        top.consumed = consumed;
+                        top.tsumogiri = tsumogiri;
                     }
-                    annotate_call_options(&self.wire_ops, &mut self.last_candidates);
                 }
-                None => {}
             }
-            // Always advance decision_seq even when 2nd-pass ONNX failed (falls back to 1st-pass choice)
             self.decision_seq = self.decision_seq.wrapping_add(1);
         }
         self.hud_json()
     }
 
-    /// Encode a raw Mahjong Soul Lobby Request frame for `.lq.Lobby.startUnifiedMatch`.
-    /// Format: `[0x02, msg_id_lo, msg_id_hi, Wrapper(".lq.Lobby.startUnifiedMatch", ReqStartUnifiedMatch)]`.
-    /// Modern Majsoul deprecated `.lq.Lobby.matchGame` (returns error 1306); ranked 4p queues
-    /// use `.lq.Lobby.startUnifiedMatch` with `match_sid = "1:<mode_id>"`.
+    /// Encode a raw Mahjong Soul Lobby Request frame for `.lq.Lobby.matchGame`.
+    /// Format: `[0x02, msg_id_lo, msg_id_hi, Wrapper(".lq.Lobby.matchGame", ReqJoinMatchQueue)]`.
     pub fn build_match_game_frame(
         &self,
         mode_id: u32,
@@ -245,12 +197,10 @@ impl HelperSession {
         } else {
             fallback_version
         };
-        let match_sid = format!("1:{mode_id}");
         let mut req = Vec::new();
-        // field 1: string match_sid = 1
-        req.push(0x0a);
-        encode_varint(&mut req, match_sid.len() as u64);
-        req.extend_from_slice(match_sid.as_bytes());
+        // field 1: uint32 match_mode = 1
+        req.push(0x08);
+        encode_varint(&mut req, mode_id as u64);
         // field 2: string client_version_string = 2
         if !ver.is_empty() {
             req.push(0x12);
@@ -258,7 +208,7 @@ impl HelperSession {
             req.extend_from_slice(ver.as_bytes());
         }
 
-        let method = b".lq.Lobby.startUnifiedMatch";
+        let method = b".lq.Lobby.matchGame";
         let mut wrapper = Vec::with_capacity(method.len() + req.len() + 12);
         // field 1: string name = 1
         wrapper.push(0x0a);
@@ -289,12 +239,6 @@ impl HelperSession {
         self.last_candidates.clear();
         self.last_forced = false;
         self.wire_ops.clear();
-        if let Ok(mut guard) = self.time_budget.write() {
-            *guard = None;
-        }
-        self.pending_furiten_on_pass = false;
-        self.temp_furiten = false;
-        self.riichi_furiten = false;
         self.decision_seq = 0;
         self.game_ended = false;
         self.frames_seen = 0;
@@ -307,10 +251,10 @@ impl HelperSession {
     pub fn feed_frame(&mut self, ws_id: u32, direction: Direction, data: &[u8]) -> bool {
         self.frames_seen += 1;
         let parsed = {
-            let shared_budget = self.time_budget.clone();
-            let bridge = self.bridges.entry(ws_id).or_insert_with(|| {
-                Box::new(MajsoulBridge::new(None, None).with_time_budget(Some(shared_budget)))
-            });
+            let bridge = self
+                .bridges
+                .entry(ws_id)
+                .or_insert_with(|| Box::new(MajsoulBridge::new(None, None)));
             bridge.parse(direction, data)
         };
 
@@ -333,67 +277,6 @@ impl HelperSession {
         for ev in parsed.events {
             refresh = self.process_mjai_event(ev, wire_win);
         }
-
-        // Run fallback native_bot decision ONCE after the frame's event batch finishes
-        // (avoids 50x redundant inferences during GameRestore reconnect replay).
-        let bot_decision = self.bot.as_mut().map(|engine| engine.decide());
-        if let Some(res) = bot_decision {
-            match res {
-                Ok(Some(decision)) => {
-                    self.last_forced = decision.forced;
-                    let mut cands: Vec<BotCandidateUi> = decision
-                        .candidates
-                        .into_iter()
-                        .filter_map(|(act, prob)| bot_action_to_ui(act, prob))
-                        .collect();
-                    let native_win = cands.iter().any(|c| c.action == "hora");
-                    if native_win && self.offered_win.is_none() {
-                        if let (Some(seat), Some(state)) =
-                            (self.tracker.our_seat(), self.tracker.state())
-                        {
-                            let is_tsumo = state.current_player == seat
-                                && matches!(
-                                    state.phase,
-                                    riichienv_core::action::Phase::WaitAct
-                                );
-                            let tile = if is_tsumo {
-                                state.drawn_tile.map(riichienv_core::parser::tid_to_mjai)
-                            } else {
-                                state
-                                    .last_discard
-                                    .map(|(_, t)| riichienv_core::parser::tid_to_mjai(t))
-                            };
-                            if let Some(tile) = tile {
-                                self.offered_win = Some(OfferedWin {
-                                    tile,
-                                    tsumo: is_tsumo,
-                                    kan: is_tsumo && state.is_rinshan_flag,
-                                    ippatsu: state.players[seat as usize].ippatsu_cycle,
-                                    last_tile: state.wall.drawable_count == 0,
-                                    first_turn: is_tsumo
-                                        && state.players[seat as usize].discards.is_empty()
-                                        && state.players.iter().all(|p| p.melds.is_empty()),
-                                });
-                            }
-                        }
-                    }
-                    annotate_call_options(&self.wire_ops, &mut cands);
-                    self.last_candidates = cands;
-                    self.decision_seq = self.decision_seq.wrapping_add(1);
-                }
-                Ok(None) => {
-                    if self.tracker.our_seat_can_act() != Some(true) {
-                        self.last_candidates.clear();
-                        self.last_forced = false;
-                        self.wire_ops.clear();
-                    }
-                }
-                Err(e) => {
-                    warn!("native_bot decide error: {e:#}");
-                }
-            }
-        }
-
         if let Some(candidate) = self.mortal.as_mut().and_then(|m| m.take_forced_candidate()) {
             self.last_candidates = vec![candidate];
             annotate_call_options(&self.wire_ops, &mut self.last_candidates);
@@ -419,7 +302,7 @@ impl HelperSession {
         ws_id: u32,
         pf: &crate::schema::ParsedFrame,
     ) -> Option<bool> {
-        if pf.method.starts_with(".lq.Lobby.") || pf.method.starts_with(".lq.Route.") {
+        if pf.method.starts_with(".lq.Lobby.") {
             self.lobby_ws_id = Some(ws_id);
             if let Some(ver) = pf
                 .args
@@ -433,102 +316,63 @@ impl HelperSession {
         }
 
         if pf.method == ".lq.ActionPrototype" {
-            let op_val = pf
+            let op_obj = pf
                 .args
                 .get("payload")
                 .and_then(|p| p.get("data"))
                 .and_then(|d| d.get("operation"));
-            if let Some(op_val) = op_val {
-                return self.extract_operation_wire_ops(op_val);
-            }
-        } else if pf.method == ".lq.FastTest.syncGame" || pf.method == ".lq.FastTest.enterGame" {
-            // Reconnect GameRestore: extract operation_list from the final replayed action
-            if let Some(last_action) = pf
-                .args
-                .pointer("/payload/game_restore/actions")
-                .and_then(|a| a.as_array())
-                .and_then(|arr| arr.last())
-            {
-                if let (Some(name), Some(b64)) = (
-                    last_action.get("name").and_then(|v| v.as_str()),
-                    last_action.get("data").and_then(|v| v.as_str()),
-                ) {
-                    if let Ok(decoded) = ms_parser::decode_restore_action(name, b64) {
-                        if let Some(op_val) = decoded.get("operation") {
-                            return self.extract_operation_wire_ops(op_val);
-                        }
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    fn extract_operation_wire_ops(&mut self, op_val: &serde_json::Value) -> Option<bool> {
-        let op = op_val.as_object()?;
-        let op_seat = op.get("seat").and_then(|s| s.as_u64()).map(|s| s as u8);
-        let our_seat = self
-            .last_snapshot
-            .as_ref()
-            .and_then(|s| s.our_seat)
-            .or_else(|| self.mortal.as_ref().map(|m| m.seat()))
-            .or_else(|| self.bot.as_ref().map(|b| b.seat()))
-            .or_else(|| self.tracker.our_seat());
-        if op_seat.is_some() && (our_seat.is_none() || op_seat == our_seat) {
-            let mut parsed_ops = Vec::new();
-            if let Some(list) = op.get("operation_list").and_then(|l| l.as_array()) {
-                for item in list {
-                    let Some(code) = item.get("type").and_then(|t| t.as_u64()) else {
-                        continue;
-                    };
-                    let Some(name) = majsoul_op_code_to_name(code as u32) else {
-                        continue;
-                    };
-                    let mut combs = Vec::new();
-                    if let Some(arr) = item.get("combination").and_then(|c| c.as_array()) {
-                        for s in arr.iter().filter_map(|v| v.as_str()) {
-                            let tiles: Vec<String> = s
-                                .split('|')
-                                .filter(|part| !part.is_empty())
-                                .map(ms_tile_str_to_mjai)
-                                .collect();
-                            if !tiles.is_empty() {
-                                combs.push(tiles);
+            if let Some(op) = op_obj.and_then(|o| o.as_object()) {
+                let op_seat = op.get("seat").and_then(|s| s.as_u64()).map(|s| s as u8);
+                let our_seat = self
+                    .last_snapshot
+                    .as_ref()
+                    .and_then(|s| s.our_seat)
+                    .or_else(|| self.mortal.as_ref().map(|m| m.seat()))
+                    .or_else(|| self.bot.as_ref().map(|b| b.seat()));
+                if op_seat.is_some() && (our_seat.is_none() || op_seat == our_seat) {
+                    let mut parsed_ops = Vec::new();
+                    if let Some(list) = op.get("operation_list").and_then(|l| l.as_array()) {
+                        for item in list {
+                            let Some(code) = item.get("type").and_then(|t| t.as_u64()) else {
+                                continue;
+                            };
+                            let Some(name) = majsoul_op_code_to_name(code as u32) else {
+                                continue;
+                            };
+                            let mut combs = Vec::new();
+                            if let Some(arr) = item.get("combination").and_then(|c| c.as_array()) {
+                                for s in arr.iter().filter_map(|v| v.as_str()) {
+                                    let tiles: Vec<String> = s
+                                        .split('|')
+                                        .filter(|part| !part.is_empty())
+                                        .map(ms_tile_str_to_mjai)
+                                        .collect();
+                                    if !tiles.is_empty() {
+                                        combs.push(tiles);
+                                    }
+                                }
                             }
+                            parsed_ops.push(WireOp {
+                                op_name: name.to_string(),
+                                combinations: combs,
+                            });
                         }
                     }
-                    parsed_ops.push(WireOp {
-                        op_name: name.to_string(),
-                        combinations: combs,
+                    let win = parsed_ops.iter().find_map(|op| match op.op_name.as_str() {
+                        "zimo" => Some(true),
+                        "ron" => Some(false),
+                        _ => None,
                     });
+                    self.wire_ops = parsed_ops;
+                    return win;
                 }
             }
-            let win = parsed_ops.iter().find_map(|op| match op.op_name.as_str() {
-                "zimo" => Some(true),
-                "ron" => Some(false),
-                _ => None,
-            });
-            self.wire_ops = parsed_ops;
-            return win;
         }
         None
     }
 
     fn process_mjai_event(&mut self, ev: MjaiEvent, wire_win: Option<bool>) -> bool {
         self.events_seen += 1;
-        if std::mem::take(&mut self.pending_furiten_on_pass) {
-            let our_seat = self.tracker.our_seat();
-            let won = matches!(&ev, MjaiEvent::Hora { actor, .. } if Some(*actor) == our_seat);
-            if !won {
-                self.temp_furiten = true;
-                let in_riichi = our_seat
-                    .and_then(|seat| self.tracker.state()?.players.get(seat as usize))
-                    .is_some_and(|p| p.riichi_declared || p.riichi_stage);
-                if in_riichi {
-                    self.riichi_furiten = true;
-                }
-            }
-        }
         let was_ippatsu = self
             .tracker
             .our_seat()
@@ -546,9 +390,6 @@ impl HelperSession {
             self.last_forced = false;
             self.last_shanten = None;
             self.wire_ops.clear();
-            self.pending_furiten_on_pass = false;
-            self.temp_furiten = false;
-            self.riichi_furiten = false;
             self.game_ended = false;
 
             if *num_players == 3 {
@@ -602,10 +443,6 @@ impl HelperSession {
             self.wait_cache = Default::default();
             self.last_candidates.clear();
             self.last_forced = false;
-            self.wire_ops.clear();
-            self.pending_furiten_on_pass = false;
-            self.temp_furiten = false;
-            self.riichi_furiten = false;
             self.game_ended = false;
             if *num_players == 3 {
                 self.mortal = None;
@@ -653,59 +490,44 @@ impl HelperSession {
                 // Clear stale candidates immediately so HUD never flickers old recommendations
                 self.last_candidates.clear();
                 self.last_forced = false;
-            } else if !mortal.can_act() {
-                // Window closed (by our own move, opponent Pon/Ron preemption, or round end)
+            } else if is_own_action(&ev, mortal.seat()) {
                 self.last_candidates.clear();
                 self.last_forced = false;
                 self.wire_ops.clear();
             }
         }
 
-        // 2b. Feed 4p fallback engine state (decision runs once per frame in `feed_frame`)
-        if let Some(engine) = self.bot.as_mut() {
+        let mut native_win = false;
+        // 2b. Feed 4p fallback engine if active
+        if self.bot.is_some() {
             if let Ok(Some(ri_ev)) = convert::to_riichienv(&ev) {
-                engine.feed(ri_ev);
-            }
-        }
-
-        // Track temporary & post-riichi furiten independently for fallback mode parity
-        if let (Some(seat), Some(state)) = (
-            self.tracker.our_seat().filter(|&s| s < 4),
-            self.tracker.state(),
-        ) {
-            match &ev {
-                MjaiEvent::Dahai { actor, .. } if *actor == seat => {
-                    if !state.players[seat as usize].riichi_declared {
-                        self.temp_furiten = false;
+                if let Some(engine) = self.bot.as_mut() {
+                    engine.feed(ri_ev);
+                    match engine.decide() {
+                        Ok(Some(decision)) => {
+                            self.last_forced = decision.forced;
+                            let mut cands: Vec<BotCandidateUi> = decision
+                                .candidates
+                                .into_iter()
+                                .filter_map(|(act, prob)| bot_action_to_ui(act, prob))
+                                .collect();
+                            native_win = cands.iter().any(|c| c.action == "hora");
+                            annotate_call_options(&self.wire_ops, &mut cands);
+                            self.last_candidates = cands;
+                            self.decision_seq = self.decision_seq.wrapping_add(1);
+                        }
+                        Ok(None) => {
+                            if is_own_action(&ev, engine.seat()) {
+                                self.last_candidates.clear();
+                                self.last_forced = false;
+                                self.wire_ops.clear();
+                            }
+                        }
+                        Err(e) => {
+                            warn!("native_bot decide error: {e:#}");
+                        }
                     }
                 }
-                MjaiEvent::Dahai { actor, pai, .. }
-                | MjaiEvent::Kakan { actor, pai, .. }
-                    if *actor != seat =>
-                {
-                    let p = &state.players[seat as usize];
-                    let eval = riichienv_core::hand_evaluator::HandEvaluator::new(
-                        p.hand.clone(),
-                        p.melds.clone(),
-                    );
-                    let target_base = strip_aka(pai);
-                    let passed_on_wait = eval.get_waits_u8().into_iter().any(|w| {
-                        const HONORS: [&str; 7] = ["E", "S", "W", "N", "P", "F", "C"];
-                        let w_str = if w < 27 {
-                            format!("{}{}", (w % 9) + 1, ["m", "p", "s"][(w / 9) as usize])
-                        } else if w < 34 {
-                            HONORS[(w - 27) as usize].to_string()
-                        } else {
-                            String::new()
-                        };
-                        w_str == target_base
-                    });
-                    if passed_on_wait {
-                        // Furiten only takes effect if we pass on this claimable tile (resolved on next event)
-                        self.pending_furiten_on_pass = true;
-                    }
-                }
-                _ => {}
             }
         }
 
@@ -724,6 +546,7 @@ impl HelperSession {
             };
             if let Some((tile, tsumo, kan)) = offered {
                 let can_win = wire_win == Some(tsumo)
+                    || native_win
                     || self.mortal.as_ref().is_some_and(|m| m.can_win(tsumo));
                 if can_win {
                     self.offered_win = Some(OfferedWin {
@@ -915,9 +738,7 @@ impl HelperSession {
                         });
                         let mortal_furiten = (tehai.len() % 3 == 1 || our_player.riichi_declared)
                             && self.mortal.as_ref().is_some_and(|m| m.is_furiten());
-                        let tracked_furiten = self.riichi_furiten
-                            || (tehai.len() % 3 == 1 && self.temp_furiten);
-                        is_furiten = river_furiten || mortal_furiten || tracked_furiten;
+                        is_furiten = river_furiten || mortal_furiten;
 
                         waits = raw_waits
                             .into_iter()
@@ -939,26 +760,11 @@ impl HelperSession {
             self.last_shanten
         };
 
-        let budget_ms = if in_game {
-            self.time_budget
-                .read()
-                .ok()
-                .and_then(|g| *g)
-                .map(|b| {
-                    b.fixed_ms
-                        .saturating_add(b.add_ms)
-                        .saturating_sub(b.elapsed_ms())
-                })
-        } else {
-            None
-        };
-
         HudPayload {
             in_game,
             game_ended: self.game_ended,
             decision_seq: self.decision_seq,
             lobby_ws_id: self.lobby_ws_id,
-            budget_ms,
             status: self.status.clone(),
             frames_seen: self.frames_seen,
             events_seen: self.events_seen,
@@ -989,36 +795,8 @@ impl HelperSession {
 }
 
 fn annotate_call_options(wire_ops: &[WireOp], cands: &mut [BotCandidateUi]) {
-    // Majsoul merges Ankan (type 4) and Kakan (type 6) into a single "杠" button & secondary popup
-    let kan_combs: Vec<&Vec<String>> = wire_ops
-        .iter()
-        .filter(|w| w.op_name == "ankan" || w.op_name == "kakan")
-        .flat_map(|w| w.combinations.iter())
-        .collect();
-
     for cand in cands.iter_mut() {
-        if matches!(cand.action.as_str(), "ankan" | "kakan") {
-            let count = kan_combs.len();
-            cand.call_option_count = count;
-            if count <= 1 {
-                cand.call_option_idx = if count == 1 { Some(0) } else { None };
-                continue;
-            }
-            let want_base = cand
-                .tile
-                .as_deref()
-                .or_else(|| cand.consumed.first().map(|s| s.as_str()))
-                .map(strip_aka);
-            let idx = want_base.and_then(|wb| {
-                kan_combs.iter().position(|comb| {
-                    comb.first().is_some_and(|first| strip_aka(first) == wb)
-                })
-            });
-            cand.call_option_idx = idx.or(Some(0));
-            continue;
-        }
-
-        if !matches!(cand.action.as_str(), "chi" | "pon") {
+        if !matches!(cand.action.as_str(), "chi" | "pon" | "ankan" | "kakan") {
             continue;
         }
         let Some(wire_op) = wire_ops.iter().find(|w| w.op_name == cand.action) else {
@@ -1346,20 +1124,5 @@ mod power_and_scoring_tests {
         assert_eq!(hud.hand_tiles.len(), 14);
         assert_eq!(hud.hand_tiles[1], "3m");
         assert_eq!(hud.hand_tiles[13], "W");
-    }
-
-    #[test]
-    fn match_game_frame_encodes_start_unified_match() {
-        let session = HelperSession::new(Platform::Majsoul);
-        let frame = session.build_match_game_frame(9, 0x8001, "WebGL_2022-0.16.257");
-        let mut parser = crate::bridge::majsoul::parser::LiqiParser::new();
-        let parsed = parser.parse(&frame).expect("valid startUnifiedMatch frame");
-        assert_eq!(parsed.method_name.as_ref(), ".lq.Lobby.startUnifiedMatch");
-        assert_eq!(parsed.msg_id, Some(0x8001));
-        assert_eq!(parsed.payload["match_sid"].as_str(), Some("1:9"));
-        assert_eq!(
-            parsed.payload["client_version_string"].as_str(),
-            Some("WebGL_2022-0.16.257")
-        );
     }
 }

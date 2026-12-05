@@ -7,11 +7,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -51,12 +49,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xmahjong.helper.model.AutoPlayConfig
@@ -113,7 +109,6 @@ fun HelperHudOverlay(
 ) {
     var offsetX by remember { mutableFloatStateOf(12f) }
     var offsetY by remember { mutableFloatStateOf(12f) }
-    var hudSize by remember { mutableStateOf(IntSize.Zero) }
     var collapsed by remember { mutableStateOf(true) }
 
     // Authentic Mahjong Soul CN MAKA deep navy-blue panel palette
@@ -121,37 +116,22 @@ fun HelperHudOverlay(
     val borderColor = Color(0xFF4B7BB6).copy(alpha = 0.55f)
     val shape = RoundedCornerShape(10.dp)
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val maxX = (constraints.maxWidth - hudSize.width).coerceAtLeast(0).toFloat()
-        val maxY = (constraints.maxHeight - hudSize.height).coerceAtLeast(0).toFloat()
-        val clampedX = if (hudSize.width > 0) offsetX.coerceIn(0f, maxX) else offsetX.coerceAtLeast(0f)
-        val clampedY = if (hudSize.height > 0) offsetY.coerceIn(0f, maxY) else offsetY.coerceAtLeast(0f)
-
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
-                .onSizeChanged { size ->
-                    hudSize = size
-                    val boundX = (constraints.maxWidth - size.width).coerceAtLeast(0).toFloat()
-                    val boundY = (constraints.maxHeight - size.height).coerceAtLeast(0).toFloat()
-                    offsetX = offsetX.coerceIn(0f, boundX)
-                    offsetY = offsetY.coerceIn(0f, boundY)
+    Box(
+        modifier = modifier
+            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+            .pointerInput(Unit) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    offsetX = (offsetX + dragAmount.x).coerceAtLeast(0f)
+                    offsetY = (offsetY + dragAmount.y).coerceAtLeast(0f)
                 }
-                .pointerInput(constraints.maxWidth, constraints.maxHeight) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        val boundX = (constraints.maxWidth - hudSize.width).coerceAtLeast(0).toFloat()
-                        val boundY = (constraints.maxHeight - hudSize.height).coerceAtLeast(0).toFloat()
-                        offsetX = (offsetX + dragAmount.x).coerceIn(0f, boundX)
-                        offsetY = (offsetY + dragAmount.y).coerceIn(0f, boundY)
-                    }
-                }
-                .clip(shape)
-                .background(bgColor)
-                .border(1.dp, borderColor, shape)
-                .widthIn(min = 104.dp, max = 186.dp)
-                .padding(horizontal = 7.dp, vertical = 5.dp)
-        ) {
+            }
+            .clip(shape)
+            .background(bgColor)
+            .border(1.dp, borderColor, shape)
+            .widthIn(min = 104.dp, max = 186.dp)
+            .padding(horizontal = 7.dp, vertical = 5.dp)
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             // 1. Compact Header (Restart button moved into Settings per requirement 6)
             Row(
@@ -248,7 +228,7 @@ fun HelperHudOverlay(
                     text = if (hud.inGame) {
                         hud.shanten?.let { shantenLabel(it) } ?: "等待出牌"
                     } else {
-                        hud.status.ifBlank { "等待对局" }
+                        "等待对局"
                     },
                     color = Color(0xFF94A3B8),
                     fontSize = 11.sp
@@ -310,7 +290,6 @@ fun HelperHudOverlay(
                     }
                 }
             }
-        }
         }
     }
 }

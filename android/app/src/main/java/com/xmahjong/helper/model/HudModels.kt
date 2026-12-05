@@ -59,7 +59,6 @@ data class HudPayload(
     @SerialName("game_ended") val gameEnded: Boolean = false,
     @SerialName("decision_seq") val decisionSeq: Long = 0L,
     @SerialName("lobby_ws_id") val lobbyWsId: Int? = null,
-    @SerialName("budget_ms") val budgetMs: Long? = null,
     val status: String = "等待雀魂国服四人麻将对局…",
     @SerialName("frames_seen") val framesSeen: Long = 0,
     @SerialName("events_seen") val eventsSeen: Long = 0,

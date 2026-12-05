@@ -181,9 +181,6 @@ pub struct MajsoulBridge {
     /// `authGame` response. Defaults to 4 so per-flow code that runs before
     /// auth (none today, but be defensive) sees a sane value.
     num_players: u8,
-    /// Whether the room uses red-five dora (`game_config.mode.detail_rule.dora_count > 0`).
-    /// Defaults to `true` (standard ranked rules); set to `false` in no-aka custom/tournament rooms.
-    has_aka_dora: bool,
     /// Shared slot for the server's per-decision-window time budget
     /// (`operation.time_fixed` / `time_add`, both ms). `None` when the
     /// autoplay context isn't wired (MITM path, tests).
@@ -224,7 +221,6 @@ impl MajsoulBridge {
             last_revealed_tile_actor: None,
             pending_reach_accepted: None,
             num_players: 4,
-            has_aka_dora: true,
             time_budget: None,
             replaying: false,
             restore_budget: None,
@@ -952,7 +948,7 @@ impl MajsoulBridge {
         let mut events = Vec::with_capacity(new_markers.len() + 1);
         match kind {
             AN_GANG_ADD_GANG_AN => {
-                let consumed = ankan_consumed_for_rule(&pai, self.has_aka_dora);
+                let consumed = ankan_consumed(&pai);
                 events.push(MjaiEvent::Ankan { actor, consumed });
                 if new_markers.is_empty() {
                     // 即乗り: the reveal rides the upcoming rinshan deal.
@@ -965,7 +961,7 @@ impl MajsoulBridge {
                 }
             }
             AN_GANG_ADD_GANG_ADD => {
-                let consumed = kakan_consumed_for_rule(&pai, self.has_aka_dora);
+                let consumed = kakan_consumed(&pai);
                 // 後乗り: dora flips after rinshan tsumo, before dahai.
                 self.deferred_doras.append(&mut new_markers);
                 self.dora_timing = Some(DoraTiming::PendingAfterRinshan);
@@ -1327,11 +1323,6 @@ impl MajsoulBridge {
             .pointer("/game_config/mode/mode")
             .and_then(JsonValue::as_u64)
             .and_then(|value| u8::try_from(value).ok());
-        let aka_flag = payload
-            .pointer("/game_config/mode/detail_rule/dora_count")
-            .and_then(JsonValue::as_u64)
-            .map(|cnt| cnt > 0);
-        self.has_aka_dora = aka_flag.unwrap_or(true);
         let names = names_from_payload(payload, seat_list);
         info!(
             target: "akagi::bridge::majsoul",
@@ -1341,7 +1332,7 @@ impl MajsoulBridge {
         vec![MjaiEvent::StartGame {
             names,
             kyoku_first: None,
-            aka_flag,
+            aka_flag: None,
             id: Some(seat),
             num_players: self.num_players,
             game_meta: Some(GameMeta {
@@ -1478,13 +1469,9 @@ fn sum_delta_scores(data: &JsonValue, num_players: u8) -> Result<Option<Vec<i32>
 /// red is in the kan. `pai` may itself be either form. Returns 4 tiles with
 /// at most one red five, placed at index 0 when present.
 fn ankan_consumed(pai: &str) -> [String; 4] {
-    ankan_consumed_for_rule(pai, true)
-}
-
-fn ankan_consumed_for_rule(pai: &str, has_aka_dora: bool) -> [String; 4] {
     let normal = pai.trim_end_matches('r').to_string();
     let mut out = std::array::from_fn(|_| normal.clone());
-    if (has_aka_dora || pai.ends_with('r')) && pai_has_red_form(&normal) {
+    if pai_has_red_form(&normal) {
         out[0] = format!("{normal}r");
     }
     out
@@ -1494,13 +1481,9 @@ fn ankan_consumed_for_rule(pai: &str, has_aka_dora: bool) -> [String; 4] {
 /// existing pon. The kan'd tile (`pai`) is the new addition and reported
 /// separately on the `kakan` event.
 fn kakan_consumed(pai: &str) -> [String; 3] {
-    kakan_consumed_for_rule(pai, true)
-}
-
-fn kakan_consumed_for_rule(pai: &str, has_aka_dora: bool) -> [String; 3] {
     let normal = pai.trim_end_matches('r').to_string();
     let mut out = std::array::from_fn(|_| normal.clone());
-    if has_aka_dora && pai_has_red_form(&normal) && !pai.ends_with('r') {
+    if pai_has_red_form(&normal) && !pai.ends_with('r') {
         out[0] = format!("{normal}r");
     }
     out

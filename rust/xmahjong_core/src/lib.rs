@@ -94,24 +94,6 @@ pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeReset(
     }));
 }
 
-#[no_mangle]
-pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeCloseWs(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-    ws_id: jint,
-) {
-    if handle == 0 || ws_id < 0 {
-        return;
-    }
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        let ptr = unsafe { &*(handle as *const SessionBox) };
-        if let Ok(mut guard) = ptr.lock() {
-            guard.close_ws(ws_id as u32);
-        }
-    }));
-}
-
 /// ws_id: unique WebSocket connection id; direction: 0 = Up, 1 = Down
 /// Returns updated HUD JSON if state changed, otherwise empty string.
 #[no_mangle]
@@ -288,11 +270,11 @@ pub extern "system" fn Java_com_xmahjong_helper_jni_MahjongCore_nativeSubmitReac
     }
     let res = catch_unwind(AssertUnwindSafe(|| {
         let len = match env.get_array_length(&va) {
-            Ok(l) if l >= 0 => l as usize,
+            Ok(l) if l > 0 => l as usize,
             _ => return String::new(),
         };
         let mut buf = vec![0.0_f32; len];
-        if len > 0 && env.get_float_array_region(&va, 0, &mut buf).is_err() {
+        if env.get_float_array_region(&va, 0, &mut buf).is_err() {
             return String::new();
         }
         let ptr = unsafe { &*(handle as *const SessionBox) };

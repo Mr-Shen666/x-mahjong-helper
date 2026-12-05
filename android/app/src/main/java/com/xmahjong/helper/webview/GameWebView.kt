@@ -31,16 +31,13 @@ import java.util.concurrent.Semaphore
  * sequentially onto a dedicated worker thread so WebView rendering stays 60fps.
  */
 class HelperJsBridge(
-    private val onClose: (wsId: Int) -> Unit = {},
     private val onFrame: (wsId: Int, direction: Int, bytes: ByteArray) -> Unit
 ) {
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "XMahjongCoreWorker").apply { isDaemon = true }
     }
 
-    // Generous backpressure ceiling (4096 frames) so ONNX inference spikes or
-    // 100-event GameRestore reconnect bursts never drop stateful Liqi packets.
-    private val frameSlots = Semaphore(4096)
+    private val frameSlots = Semaphore(24)
     @Volatile private var closing = false
 
     fun execute(task: () -> Unit) {
@@ -50,17 +47,10 @@ class HelperJsBridge(
     }
 
     fun acceptMessage(message: String) {
-        if (closing || message.length !in 3..MAX_MESSAGE_CHARS) return
+        if (closing || message.length !in 4..MAX_MESSAGE_CHARS) return
         val colonIdx = message.indexOf(':')
-        if (colonIdx <= 0 || colonIdx + 1 >= message.length) return
+        if (colonIdx <= 0 || colonIdx + 2 >= message.length) return
         val wsId = message.substring(0, colonIdx).toIntOrNull() ?: return
-        if (colonIdx + 2 == message.length && message[colonIdx + 1] == 'c') {
-            worker.execute {
-                if (!closing) onClose(wsId)
-            }
-            return
-        }
-        if (colonIdx + 2 >= message.length) return
         val direction = when (message[colonIdx + 1]) {
             '0' -> 0
             '1' -> 1
@@ -353,8 +343,8 @@ fun createConfiguredGameWebView(
     }
 }
 
-private const val PAGE_TIMEOUT_MS = 45_000L
-private const val CANVAS_WATCHDOG_MS = 90_000L
+private const val PAGE_TIMEOUT_MS = 30_000L
+private const val CANVAS_WATCHDOG_MS = 35_000L
 
 private const val OBSERVE_GAME_STARTUP = """
     (() => {

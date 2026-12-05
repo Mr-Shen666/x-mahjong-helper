@@ -25,10 +25,8 @@ class MajsoulAutoPlayer(
     private val buildMatchGameFrame: (modeId: Int, msgId: Int, fallbackVersion: String) -> ByteArray?
 ) {
     private val handler = Handler(Looper.getMainLooper())
-    private val scheduleLock = Any()
     @Volatile private var latestDecisionSeq: Long = 0L
     @Volatile private var currentlyInGame: Boolean = false
-    @Volatile private var requeueSentForMatch: Boolean = false
     private var lastActedSeq: Long = -1L
     private var lastRoundKey: String = ""
     private var roundStartedAtMs: Long = 0L
@@ -43,9 +41,7 @@ class MajsoulAutoPlayer(
         // 1. Handle Auto-Next-Match when a game transitions into ended state
         if (hud.gameEnded && !wasGameEnded) {
             wasGameEnded = true
-            requeueSentForMatch = false
             lastRoundKey = ""
-            latestDecisionSeq = -1L
             cancelPendingMove()
             if (config.autoNextMatch) {
                 scheduleAutoNextMatch(config.rankedRoom.modeId, hud.lobbyWsId)
@@ -55,7 +51,6 @@ class MajsoulAutoPlayer(
         if (!hud.gameEnded) {
             wasGameEnded = false
             if (hud.inGame) {
-                requeueSentForMatch = false
                 cancelPendingRequeue()
             }
         }
@@ -67,26 +62,21 @@ class MajsoulAutoPlayer(
             if (roundKey != lastRoundKey) {
                 lastRoundKey = roundKey
                 roundStartedAtMs = SystemClock.uptimeMillis()
-                latestDecisionSeq = -1L
                 cancelPendingMove()
             }
         } else {
             lastRoundKey = ""
-            latestDecisionSeq = -1L
             cancelPendingMove()
         }
 
         // 2. Handle Auto-Play during live matches
         if (!config.enabled || !hud.inGame) {
-            latestDecisionSeq = -1L
             cancelPendingMove()
             return
         }
         val top = hud.botCandidates.firstOrNull()
         if (top == null) {
-            // Current decision window closed (action accepted / preempted / turn ended):
-            // invalidate latestDecisionSeq so any in-flight secondary tap also aborts.
-            latestDecisionSeq = -1L
+            // Current decision window closed (action accepted / turn ended): cancel any pending retry
             cancelPendingMove()
             return
         }
@@ -105,17 +95,15 @@ class MajsoulAutoPlayer(
             minMs
         }
         // On a newly started round, Majsoul plays a ~4.2s round-banner & tile-dealing
-        // animation before the hand becomes clickable. Only wait the remaining elapsed portion.
+        // animation before the hand becomes clickable.
         val sinceRoundStart = SystemClock.uptimeMillis() - roundStartedAtMs
-        val openingGraceMs = (OPENING_DEAL_ANIM_MS - sinceRoundStart).coerceAtLeast(0L)
-        val rawDelayMs = baseDelayMs + openingGraceMs
-        // Respect server-granted thinking time budget so low time-bank turns never time out
-        val delayMs = if (hud.budgetMs != null && hud.budgetMs > 0L) {
-            val safeMaxMs = (hud.budgetMs - 1200L).coerceAtLeast(250L)
-            rawDelayMs.coerceAtMost(max(openingGraceMs, safeMaxMs))
+        val remainingAnimMs = (OPENING_DEAL_ANIM_MS - sinceRoundStart).coerceAtLeast(0L)
+        val openingGraceMs = if (hud.turnCount == 0) {
+            max(remainingAnimMs, OPENING_DEAL_ANIM_MS)
         } else {
-            rawDelayMs
+            remainingAnimMs
         }
+        val delayMs = baseDelayMs + openingGraceMs
 
         scheduleAttempt(hud, top, delayMs, attempt = 0)
     }
@@ -132,20 +120,13 @@ class MajsoulAutoPlayer(
             executeDecision(snapshotHud, cand, attempt)
 
             // Self-healing retry: if an animation swallowed the click and the same
-            // decision is still open, retry up to 2 times (faster when time budget is tight).
+            // decision is still open 2.8s later, retry up to 2 times.
             if (attempt < MAX_RETRIES) {
-                val retryMs = if (snapshotHud.budgetMs != null && snapshotHud.budgetMs < 4500L) {
-                    1350L
-                } else {
-                    RETRY_INTERVAL_MS
-                }
-                scheduleAttempt(snapshotHud, cand, retryMs, attempt + 1)
+                scheduleAttempt(snapshotHud, cand, RETRY_INTERVAL_MS, attempt + 1)
             }
         }
-        synchronized(scheduleLock) {
-            pendingMoveRunnable = runnable
-            handler.postDelayed(runnable, delayMs)
-        }
+        pendingMoveRunnable = runnable
+        handler.postDelayed(runnable, delayMs)
     }
 
     private fun executeDecision(hud: HudPayload, cand: BotCandidateUi, attempt: Int) {
@@ -267,68 +248,47 @@ class MajsoulAutoPlayer(
         availableOps: List<String>,
         targetOp: String
     ) {
-        // Majsoul collapses Ankan/Kakan/Daiminkan into a single "杠" button and Zimo/Ron into "和"
-        val normTarget = canonicalUiButton(targetOp)
         val ops = buildList {
-            availableOps.forEach { add(canonicalUiButton(it)) }
-            if (!contains(normTarget)) add(normTarget)
+            addAll(availableOps)
+            if (!contains(targetOp)) add(targetOp)
             // Majsoul always places the "跳过" (Pass) button at slot 0 whenever any action button shows
             if (!contains("pass")) add("pass")
         }
         val sorted = ops.distinct().sortedBy { opPriority(it) }
-        val slotIdx = sorted.indexOf(normTarget).coerceIn(0, ACTIONS.lastIndex)
+        val slotIdx = sorted.indexOf(targetOp).coerceIn(0, ACTIONS.lastIndex)
         val pt = ACTIONS[slotIdx]
         tapNormalized(wv, pt.first, pt.second)
     }
 
-    private fun canonicalUiButton(op: String): String = when (op) {
-        "ankan", "kakan", "daiminkan", "kan" -> "kan"
-        "zimo", "ron", "hora" -> "hora"
-        else -> op
-    }
-
     /**
      * Post-game auto-requeue compatible with both Unity WebGL (via live Lobby WebSocket
-     * binary Protobuf `.lq.Lobby.startUnifiedMatch` injection) and legacy LayaAir (`app.NetAgent`).
+     * binary Protobuf `.lq.Lobby.matchGame` injection) and legacy LayaAir (`app.NetAgent`).
      */
     private fun scheduleAutoNextMatch(modeId: Int, lobbyWsId: Int?) {
         cancelPendingRequeue()
-        requeueSentForMatch = false
 
-        // Tap settlement "Confirm" button only while the Game WebSocket is still open
-        // (avoids blind-tapping Lobby Shop/Summon buttons once back on the Main Lobby).
-        val confirmDelays = listOf(5500L, 8500L, 11500L, 14500L, 17500L)
-        val requeueDelays = listOf(18500L, 28000L)
-        synchronized(scheduleLock) {
-            for (d in confirmDelays) {
-                val r = Runnable {
-                    if (currentlyInGame || requeueSentForMatch) return@Runnable
-                    val wv = webViewProvider() ?: return@Runnable
-                    wv.evaluateJavascript(
-                        "window.__xmhHasOpenGameWs ? window.__xmhHasOpenGameWs() : true"
-                    ) { res ->
-                        if (currentlyInGame || requeueSentForMatch) return@evaluateJavascript
-                        if (res == "false") {
-                            // Already exited settlement back to Main Lobby — queue immediately!
-                            sendLobbyMatchGame(modeId, lobbyWsId)
-                        } else {
-                            tapNormalized(wv, 14.3, 8.2)
-                        }
-                    }
+        // Tap settlement "Confirm" button multiple times to clear score / rank / bond popups
+        val confirmDelays = listOf(5500L, 8500L, 11500L, 14500L)
+        for (d in confirmDelays) {
+            val r = Runnable {
+                if (currentlyInGame) return@Runnable
+                webViewProvider()?.let { wv ->
+                    tapNormalized(wv, 14.3, 8.2)
                 }
-                pendingRequeueRunnables.add(r)
-                handler.postDelayed(r, d)
             }
+            pendingRequeueRunnables.add(r)
+            handler.postDelayed(r, d)
+        }
 
-            // Send `.lq.Lobby.startUnifiedMatch` over the live Lobby WebSocket (works on Unity WebGL!)
-            for (d in requeueDelays) {
-                val r = Runnable {
-                    if (currentlyInGame) return@Runnable
-                    sendLobbyMatchGame(modeId, lobbyWsId)
-                }
-                pendingRequeueRunnables.add(r)
-                handler.postDelayed(r, d)
+        // Send `.lq.Lobby.matchGame` over the live Lobby WebSocket (works on Unity WebGL!)
+        val requeueDelays = listOf(16500L, 23000L)
+        for (d in requeueDelays) {
+            val r = Runnable {
+                if (currentlyInGame) return@Runnable
+                sendLobbyMatchGame(modeId, lobbyWsId)
             }
+            pendingRequeueRunnables.add(r)
+            handler.postDelayed(r, d)
         }
     }
 
@@ -347,16 +307,13 @@ class MajsoulAutoPlayer(
 
             if (info?.optBoolean("ok") == true) {
                 val wsId = info.optInt("wsId", -1)
-                val nextMsgId = info.optInt("nextMsgId", 0x8001)
+                val nextMsgId = info.optInt("nextMsgId", 1001)
                 val webglVer = info.optString("ver", "")
                 val frameBytes = buildMatchGameFrame(modeId, nextMsgId, webglVer)
                 if (wsId > 0 && frameBytes != null && frameBytes.isNotEmpty()) {
                     val b64 = Base64.encodeToString(frameBytes, Base64.NO_WRAP)
                     wv.evaluateJavascript("window.__xmhSendBinary($wsId, '$b64')") { res ->
-                        if (res != null && res.contains("sent:")) {
-                            requeueSentForMatch = true
-                        }
-                        Log.i(TAG, "Unity WS startUnifiedMatch mode=1:$modeId ws=$wsId res=$res")
+                        Log.i(TAG, "Unity WS auto-requeue mode=$modeId ws=$wsId res=$res")
                     }
                     return@evaluateJavascript
                 }
@@ -367,24 +324,15 @@ class MajsoulAutoPlayer(
                 (function() {
                   try {
                     if (window.app && app.NetAgent && app.NetAgent.sendReq2Lobby) {
-                      var ver = (window.GameMgr && GameMgr.Inst && GameMgr.Inst.getClientVersion)
-                        ? GameMgr.Inst.getClientVersion()
-                        : '';
-                      app.NetAgent.sendReq2Lobby('Lobby', 'startUnifiedMatch', {
-                        match_sid: '1:$modeId',
-                        client_version_string: ver
-                      }, function(){});
-                      return 'queued_legacy:1:$modeId';
+                      app.NetAgent.sendReq2Lobby('Lobby', 'matchGame', { match_mode: $modeId }, function(){});
+                      return 'queued_legacy:$modeId';
                     }
                   } catch (e) { return 'err:' + e; }
                   return 'no_lobby';
                 })();
             """.trimIndent()
             wv.evaluateJavascript(fallbackJs) { res ->
-                if (res != null && res.contains("queued_legacy:")) {
-                    requeueSentForMatch = true
-                }
-                Log.i(TAG, "Legacy startUnifiedMatch mode=1:$modeId res=$res")
+                Log.i(TAG, "Legacy auto-requeue mode=$modeId res=$res")
             }
         }
     }
@@ -454,18 +402,14 @@ class MajsoulAutoPlayer(
         cancelPendingRequeue()
     }
 
-    fun cancelPendingMove() {
-        synchronized(scheduleLock) {
-            pendingMoveRunnable?.let { handler.removeCallbacks(it) }
-            pendingMoveRunnable = null
-        }
+    private fun cancelPendingMove() {
+        pendingMoveRunnable?.let { handler.removeCallbacks(it) }
+        pendingMoveRunnable = null
     }
 
-    fun cancelPendingRequeue() {
-        synchronized(scheduleLock) {
-            pendingRequeueRunnables.forEach { handler.removeCallbacks(it) }
-            pendingRequeueRunnables.clear()
-        }
+    private fun cancelPendingRequeue() {
+        pendingRequeueRunnables.forEach { handler.removeCallbacks(it) }
+        pendingRequeueRunnables.clear()
     }
 
     private fun stripAka(tile: String): String =
@@ -474,11 +418,10 @@ class MajsoulAutoPlayer(
     private fun opPriority(op: String): Int = when (op) {
         "pass" -> 0
         "zimo", "ron", "hora" -> 1
-        "reach" -> 2
-        "kan", "daiminkan", "ankan", "kakan" -> 3
-        "pon" -> 4
-        "chi" -> 5
-        "kyushu" -> 6
+        "reach", "daiminkan" -> 2
+        "pon", "ankan", "kakan" -> 3
+        "chi" -> 4
+        "kyushu" -> 5
         else -> 99
     }
 
