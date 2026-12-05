@@ -621,7 +621,18 @@ impl HelperSession {
                     .our_seat
                     .and_then(|seat| s.players.get(seat as usize));
                 let score = our_player.map(|p| p.score);
-                let drawn = our_player.and_then(|p| p.drawn_tile.clone());
+                // In Mahjong Soul, the dealer's initial 14-tile deal is sorted all together
+                // in slots 0..13 with NO separated drawn-tile gap (TSUMO_SPACE).
+                let is_dealer_opening = s.our_seat == Some(s.oya)
+                    && our_player.is_some_and(|p| p.tehai.len() == 14)
+                    && s.players
+                        .iter()
+                        .all(|p| p.river.is_empty() && p.melds.is_empty());
+                let drawn = if is_dealer_opening {
+                    None
+                } else {
+                    our_player.and_then(|p| p.drawn_tile.clone())
+                };
                 let mut hand = our_player.map(|p| p.tehai.clone()).unwrap_or_default();
                 // Separate drawn tile from closed hand and sort closed hand in exact Majsoul UI order
                 if let Some(ref d) = drawn {
@@ -707,7 +718,10 @@ impl HelperSession {
                                 rules.offered = None;
                             }
                         }
-                        if let Some(d) = preview_discard.or(drawn_tile.as_deref()) {
+                        if let Some(d) = preview_discard
+                            .or(drawn_tile.as_deref())
+                            .or(our_player.drawn_tile.as_deref())
+                        {
                             hand = std::borrow::Cow::Owned(remove_one_tile(tehai, d));
                         }
                     }
@@ -1064,5 +1078,51 @@ mod power_and_scoring_tests {
             (3, Some(3900), Some(5200))
         );
         assert!(waits.iter().all(|w| w.tile != "5sr"));
+    }
+
+    #[test]
+    fn dealer_opening_14_tiles_are_sorted_without_drawn_tile_gap() {
+        let mut session = HelperSession::new(Platform::Majsoul);
+        let mut hands = vec![vec!["?".to_string(); 13]; 4];
+        hands[0] = [
+            "1m", "4m", "6m", "2p", "3p", "5p", "8p", "1s", "4s", "9s", "E", "S", "W",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        for event in [
+            MjaiEvent::StartGame {
+                names: vec![String::new(); 4],
+                kyoku_first: None,
+                aka_flag: Some(true),
+                id: Some(0),
+                num_players: 4,
+                game_meta: None,
+            },
+            MjaiEvent::StartKyoku {
+                bakaze: "E".into(),
+                dora_marker: "F".into(),
+                kyoku: 1,
+                honba: 0,
+                kyotaku: 0,
+                oya: 0,
+                scores: vec![25_000; 4],
+                tehais: hands,
+                num_players: 4,
+                catch_up: 0,
+            },
+            MjaiEvent::Tsumo {
+                actor: 0,
+                pai: "3m".into(),
+            },
+        ] {
+            session.process_mjai_event(event, None);
+        }
+        session.refresh_snapshot();
+        let hud = session.hud_payload();
+        assert_eq!(hud.drawn_tile, None);
+        assert_eq!(hud.hand_tiles.len(), 14);
+        assert_eq!(hud.hand_tiles[1], "3m");
+        assert_eq!(hud.hand_tiles[13], "W");
     }
 }

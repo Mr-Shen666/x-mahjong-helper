@@ -28,6 +28,8 @@ class MajsoulAutoPlayer(
     @Volatile private var latestDecisionSeq: Long = 0L
     @Volatile private var currentlyInGame: Boolean = false
     private var lastActedSeq: Long = -1L
+    private var lastRoundKey: String = ""
+    private var roundStartedAtMs: Long = 0L
     private var wasGameEnded: Boolean = false
     private var pendingMoveRunnable: Runnable? = null
     private var pendingRequeueRunnables = mutableListOf<Runnable>()
@@ -39,6 +41,7 @@ class MajsoulAutoPlayer(
         // 1. Handle Auto-Next-Match when a game transitions into ended state
         if (hud.gameEnded && !wasGameEnded) {
             wasGameEnded = true
+            lastRoundKey = ""
             cancelPendingMove()
             if (config.autoNextMatch) {
                 scheduleAutoNextMatch(config.rankedRoom.modeId, hud.lobbyWsId)
@@ -52,11 +55,31 @@ class MajsoulAutoPlayer(
             }
         }
 
+        // Track round boundaries so stale retries never bleed into a new round and
+        // the opening deal animation grace window applies reliably for all seats.
+        if (hud.inGame) {
+            val roundKey = "${hud.bakaze}:${hud.kyoku}:${hud.honba}"
+            if (roundKey != lastRoundKey) {
+                lastRoundKey = roundKey
+                roundStartedAtMs = SystemClock.uptimeMillis()
+                cancelPendingMove()
+            }
+        } else {
+            lastRoundKey = ""
+            cancelPendingMove()
+        }
+
         // 2. Handle Auto-Play during live matches
         if (!config.enabled || !hud.inGame) {
+            cancelPendingMove()
             return
         }
-        val top = hud.botCandidates.firstOrNull() ?: return
+        val top = hud.botCandidates.firstOrNull()
+        if (top == null) {
+            // Current decision window closed (action accepted / turn ended): cancel any pending retry
+            cancelPendingMove()
+            return
+        }
         if (hud.decisionSeq <= 0L || hud.decisionSeq == lastActedSeq) {
             return
         }
@@ -71,9 +94,15 @@ class MajsoulAutoPlayer(
         } else {
             minMs
         }
-        // On the dealer's very first turn of a round (turnCount == 0), Majsoul plays a ~4.2s
-        // round-banner & tile-dealing animation before the hand becomes clickable.
-        val openingGraceMs = if (hud.turnCount == 0) OPENING_DEAL_ANIM_MS else 0L
+        // On a newly started round, Majsoul plays a ~4.2s round-banner & tile-dealing
+        // animation before the hand becomes clickable.
+        val sinceRoundStart = SystemClock.uptimeMillis() - roundStartedAtMs
+        val remainingAnimMs = (OPENING_DEAL_ANIM_MS - sinceRoundStart).coerceAtLeast(0L)
+        val openingGraceMs = if (hud.turnCount == 0) {
+            max(remainingAnimMs, OPENING_DEAL_ANIM_MS)
+        } else {
+            remainingAnimMs
+        }
         val delayMs = baseDelayMs + openingGraceMs
 
         scheduleAttempt(hud, top, delayMs, attempt = 0)
