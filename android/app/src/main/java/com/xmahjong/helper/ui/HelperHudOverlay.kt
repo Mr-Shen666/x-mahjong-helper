@@ -129,8 +129,8 @@ fun HelperHudOverlay(
             .clip(shape)
             .background(bgColor)
             .border(1.dp, borderColor, shape)
-            .widthIn(min = 168.dp, max = 224.dp)
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .widthIn(min = 104.dp, max = 186.dp)
+            .padding(horizontal = 7.dp, vertical = 5.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             // 1. Compact Header (Restart button moved into Settings per requirement 6)
@@ -212,7 +212,7 @@ fun HelperHudOverlay(
             val showCollapsedTenpai = collapsed && hud.inGame && hud.waits.isNotEmpty()
             if (hud.botCandidates.isNotEmpty()) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.Bottom
                 ) {
                     hud.botCandidates.take(3).forEachIndexed { idx, cand ->
@@ -289,56 +289,6 @@ fun HelperHudOverlay(
                         }
                     }
                 }
-
-                // Other 3 Players: Tenpai Rate ONLY
-                if (hud.opponents.isNotEmpty()) {
-                    HorizontalDivider(color = Color(0xFF2B4870), thickness = 0.5.dp)
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "他家",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "听牌率",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        hud.opponents.forEach { opp ->
-                            val seatName = opp.relativeSeat.ifEmpty { "座${opp.seat}" }
-                            val rateText = if (opp.isRiichi) {
-                                "100% (立直)"
-                            } else {
-                                "${opp.tenpaiRate.roundToInt()}%"
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = seatName,
-                                    color = Color(0xFFE2E8F0),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = rateText,
-                                    color = if (opp.isRiichi) Color(0xFFF87171) else Color(0xFF38BDF8),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -360,9 +310,9 @@ private fun MakaCandidateCard(
     val label = makaActionLabel(cand.action, availableOps)
     val weightInt = cand.probPct.roundToInt().coerceIn(0, 100)
     val isPairCall = (cand.action == "chi" || cand.action == "pon") && cand.consumed.size >= 2
-    val cardWidth = if (isPairCall) 58.dp else 46.dp
-    val bodyHeight = 56.dp
-    val tagShape = RoundedCornerShape(4.dp)
+    val cardWidth = if (isPairCall) 32.dp else 25.dp
+    val bodyHeight = 28.dp
+    val tagShape = RoundedCornerShape(2.5.dp)
 
     val tagBrush = if (isTop) {
         Brush.verticalGradient(listOf(Color(0xFFFFE66D), Color(0xFFF6C02A)))
@@ -376,21 +326,21 @@ private fun MakaCandidateCard(
     Box(
         modifier = Modifier
             .width(cardWidth)
-            .padding(top = 5.dp)
+            .padding(top = 3.dp)
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(1.dp),
+            verticalArrangement = Arrangement.spacedBy(0.5.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             // MAKA Top Header Pill
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(19.dp)
+                    .height(11.dp)
                     .then(
                         if (isTop) {
                             Modifier.shadow(
-                                elevation = 4.dp,
+                                elevation = 2.dp,
                                 shape = tagShape,
                                 ambientColor = Color(0xFFFDE047),
                                 spotColor = Color(0xFFFDE047)
@@ -401,8 +351,8 @@ private fun MakaCandidateCard(
                     )
                     .clip(tagShape)
                     .background(tagBrush)
-                    .border(if (isTop) 1.dp else 0.8.dp, tagBorder, tagShape)
-                    .padding(horizontal = 3.5.dp),
+                    .border(if (isTop) 0.7.dp else 0.5.dp, tagBorder, tagShape)
+                    .padding(horizontal = 1.5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Row(
@@ -413,7 +363,7 @@ private fun MakaCandidateCard(
                     Text(
                         text = label,
                         color = textColor,
-                        fontSize = if (label.length >= 2) 9.5.sp else 10.5.sp,
+                        fontSize = if (label.length >= 2) 5.5.sp else 6.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         softWrap = false,
@@ -421,14 +371,14 @@ private fun MakaCandidateCard(
                             shadow = Shadow(
                                 color = textShadowColor,
                                 offset = Offset.Zero,
-                                blurRadius = 2.5f
+                                blurRadius = 1.5f
                             )
                         )
                     )
                     Text(
                         text = "$weightInt",
                         color = textColor,
-                        fontSize = 10.5.sp,
+                        fontSize = 6.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         softWrap = false,
@@ -436,7 +386,7 @@ private fun MakaCandidateCard(
                             shadow = Shadow(
                                 color = textShadowColor,
                                 offset = Offset.Zero,
-                                blurRadius = 2f
+                                blurRadius = 1.5f
                             )
                         )
                     )
@@ -445,7 +395,7 @@ private fun MakaCandidateCard(
 
             // MAKA Card Body
             if (isPairCall) {
-                val bodyShape = RoundedCornerShape(4.dp)
+                val bodyShape = RoundedCornerShape(2.5.dp)
                 Box(
                     modifier = Modifier
                         .width(cardWidth)
@@ -457,21 +407,21 @@ private fun MakaCandidateCard(
                             )
                         )
                         .border(
-                            width = if (isTop) 1.dp else 0.8.dp,
+                            width = if (isTop) 0.7.dp else 0.5.dp,
                             color = if (isTop) Color(0xFFFACC15) else Color(0xFF3A5F94),
                             shape = bodyShape
                         ),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(1.5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         cand.consumed.take(2).forEach { t ->
                             TileView(
                                 tile = t,
-                                width = 25.dp,
-                                height = 36.dp,
+                                width = 13.dp,
+                                height = 19.dp,
                                 highlighted = isTop
                             )
                         }
@@ -485,7 +435,7 @@ private fun MakaCandidateCard(
                     highlighted = isTop
                 )
             } else {
-                val bodyShape = RoundedCornerShape(4.dp)
+                val bodyShape = RoundedCornerShape(2.5.dp)
                 val badgeText = makaActionBadgeGlyph(cand.action, availableOps)
                 Box(
                     modifier = Modifier
@@ -498,7 +448,7 @@ private fun MakaCandidateCard(
                             )
                         )
                         .border(
-                            width = if (isTop) 1.dp else 0.8.dp,
+                            width = if (isTop) 0.7.dp else 0.5.dp,
                             color = if (isTop) Color(0xFFFACC15) else Color(0xFF3E669C),
                             shape = bodyShape
                         ),
@@ -506,7 +456,7 @@ private fun MakaCandidateCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(18.dp)
                             .clip(CircleShape)
                             .background(
                                 if (isTop) {
@@ -516,7 +466,7 @@ private fun MakaCandidateCard(
                                 }
                             )
                             .border(
-                                width = 1.dp,
+                                width = 0.7.dp,
                                 color = if (isTop) Color(0xFFFDE047) else Color(0xFF60A5FA),
                                 shape = CircleShape
                             ),
@@ -525,7 +475,7 @@ private fun MakaCandidateCard(
                         Text(
                             text = badgeText,
                             color = if (isTop) Color(0xFFFEF08A) else Color(0xFFE0F2FE),
-                            fontSize = 10.sp,
+                            fontSize = 6.sp,
                             fontWeight = FontWeight.ExtraBold,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
@@ -541,7 +491,7 @@ private fun MakaCandidateCard(
             isTop = isTop,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .offset(x = (-2).dp, y = (-5).dp)
+                .offset(x = (-1).dp, y = (-3).dp)
         )
     }
 }
@@ -557,8 +507,8 @@ private fun MakaCatBadge(
 
     Canvas(
         modifier = modifier
-            .width(14.dp)
-            .height(9.dp)
+            .width(8.dp)
+            .height(5.dp)
     ) {
         val w = size.width
         val h = size.height
@@ -574,7 +524,7 @@ private fun MakaCatBadge(
         drawPath(
             path = path,
             color = outlineColor,
-            style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Round)
+            style = Stroke(width = 0.7.dp.toPx(), join = StrokeJoin.Round)
         )
         drawPath(
             path = path,

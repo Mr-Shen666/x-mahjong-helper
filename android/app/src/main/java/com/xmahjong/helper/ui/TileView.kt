@@ -86,8 +86,9 @@ fun TileView(
     val isRed = tile.endsWith("r")
     val isWind = tile == "E" || tile == "S" || tile == "W" || tile == "N"
     val isHaku = tile == "P"
-    val outerShape = RoundedCornerShape(4.dp)
-    val faceShape = RoundedCornerShape(3.5.dp)
+    val isCompact = height <= 30.dp
+    val outerShape = RoundedCornerShape(if (isCompact) 2.5.dp else 4.dp)
+    val faceShape = RoundedCornerShape(if (isCompact) 2.dp else 3.5.dp)
 
     Box(
         modifier = modifier
@@ -96,11 +97,16 @@ fun TileView(
             .clip(outerShape)
             .background(Color(0xFFC2C9D4))
             .border(
-                width = if (highlighted) 1.dp else 0.7.dp,
+                width = if (highlighted) 0.8.dp else 0.6.dp,
                 color = if (highlighted) Color(0xFFFACC15) else Color(0xFFB4BCC9),
                 shape = outerShape
             )
-            .padding(start = 0.5.dp, end = 0.5.dp, top = 0.5.dp, bottom = 1.8.dp)
+            .padding(
+                start = 0.5.dp,
+                end = 0.5.dp,
+                top = 0.5.dp,
+                bottom = if (isCompact) 1.dp else 1.8.dp
+            )
     ) {
         Box(
             modifier = Modifier
@@ -114,7 +120,7 @@ fun TileView(
                         )
                     )
                 )
-                .padding(horizontal = 2.dp, vertical = 2.dp),
+                .padding(horizontal = if (isCompact) 1.dp else 2.dp, vertical = if (isCompact) 1.dp else 2.dp),
             contentAlignment = Alignment.Center
         ) {
             if (isHaku) {

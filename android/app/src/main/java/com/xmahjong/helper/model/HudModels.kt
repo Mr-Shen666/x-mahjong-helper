@@ -54,15 +54,6 @@ data class WaitUi(
 )
 
 @Serializable
-data class OpponentUi(
-    val seat: Int = 0,
-    @SerialName("relative_seat") val relativeSeat: String = "",
-    val score: Int = 25000,
-    @SerialName("is_riichi") val isRiichi: Boolean = false,
-    @SerialName("tenpai_rate") val tenpaiRate: Double = 0.0
-)
-
-@Serializable
 data class HudPayload(
     @SerialName("in_game") val inGame: Boolean = false,
     @SerialName("game_ended") val gameEnded: Boolean = false,
@@ -88,6 +79,5 @@ data class HudPayload(
     @SerialName("bot_ready") val botReady: Boolean = false,
     @SerialName("bot_forced") val botForced: Boolean = false,
     @SerialName("model_name") val modelName: String = "style_reach_high",
-    @SerialName("bot_candidates") val botCandidates: List<BotCandidateUi> = emptyList(),
-    val opponents: List<OpponentUi> = emptyList()
+    @SerialName("bot_candidates") val botCandidates: List<BotCandidateUi> = emptyList()
 )

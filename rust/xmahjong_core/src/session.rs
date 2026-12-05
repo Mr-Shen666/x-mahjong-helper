@@ -1,12 +1,10 @@
-use crate::analysis::{
-    shanten::shanten_from_counts, snapshot_adapter::hand_from_tehai, tenpai_rate,
-};
+use crate::analysis::{shanten::shanten_from_counts, snapshot_adapter::hand_from_tehai};
 use crate::bridge::{Bridge, Direction, MajsoulBridge};
 use crate::config::Platform;
 use crate::game_state::{
     convert,
     score::{OfferedWin, WaitRules, WaitScoreCache},
-    snapshot::{GameStateSnapshot, MeldKind},
+    snapshot::GameStateSnapshot,
     tracker::GameTracker,
 };
 use crate::mortal_adapter::MortalAdapter;
@@ -49,15 +47,6 @@ pub struct WaitUi {
     pub tsumo_points: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct OpponentUi {
-    pub seat: u8,
-    pub relative_seat: String,
-    pub score: i32,
-    pub is_riichi: bool,
-    pub tenpai_rate: f64,
-}
-
 /// Complete HUD snapshot returned to Android Kotlin as JSON.
 #[derive(Debug, Clone, Serialize)]
 pub struct HudPayload {
@@ -86,7 +75,6 @@ pub struct HudPayload {
     pub bot_forced: bool,
     pub model_name: String,
     pub bot_candidates: Vec<BotCandidateUi>,
-    pub opponents: Vec<OpponentUi>,
 }
 
 pub struct HelperSession {
@@ -102,7 +90,6 @@ pub struct HelperSession {
     wait_cache: std::cell::RefCell<WaitScoreCache>,
     offered_win: Option<OfferedWin>,
     last_shanten: Option<i8>,
-    last_opp_tenpai: Vec<(u8, bool, f64)>,
     last_candidates: Vec<BotCandidateUi>,
     last_forced: bool,
     wire_ops: Vec<WireOp>,
@@ -128,7 +115,6 @@ impl HelperSession {
             wait_cache: Default::default(),
             offered_win: None,
             last_shanten: None,
-            last_opp_tenpai: Vec::new(),
             last_candidates: Vec::new(),
             last_forced: false,
             wire_ops: Vec::new(),
@@ -250,7 +236,6 @@ impl HelperSession {
         self.mortal = None;
         self.last_snapshot = None;
         self.last_shanten = None;
-        self.last_opp_tenpai.clear();
         self.last_candidates.clear();
         self.last_forced = false;
         self.wire_ops.clear();
@@ -404,7 +389,6 @@ impl HelperSession {
             self.last_candidates.clear();
             self.last_forced = false;
             self.last_shanten = None;
-            self.last_opp_tenpai.clear();
             self.wire_ops.clear();
             self.game_ended = false;
 
@@ -585,7 +569,6 @@ impl HelperSession {
         let Some(snap) = self.tracker.snapshot() else {
             self.last_snapshot = None;
             self.last_shanten = None;
-            self.last_opp_tenpai.clear();
             return;
         };
         let prev = self
@@ -611,36 +594,8 @@ impl HelperSession {
                     });
                 }
             }
-            self.last_opp_tenpai = snap
-                .players
-                .iter()
-                .filter(|p| p.seat != seat)
-                .map(|p| {
-                    if let Some(old) = prev.and_then(|s| s.players.get(p.seat as usize)) {
-                        if p.riichi_declared == old.riichi_declared
-                            && p.river == old.river
-                            && p.melds == old.melds
-                        {
-                            if let Some(&cached) =
-                                self.last_opp_tenpai.iter().find(|x| x.0 == p.seat)
-                            {
-                                return cached;
-                            }
-                        }
-                    }
-                    let rate = if p.riichi_declared {
-                        100.0
-                    } else {
-                        let opened = p.melds.iter().filter(|m| m.kind != MeldKind::Ankan).count();
-                        let tedashi = p.river.iter().filter(|d| d.tedashi).count();
-                        tenpai_rate::estimate_from_counts(opened, p.river.len(), tedashi)
-                    };
-                    (p.seat, p.riichi_declared, rate)
-                })
-                .collect();
         } else {
             self.last_shanten = None;
-            self.last_opp_tenpai.clear();
         }
         self.last_snapshot = Some(snap);
     }
@@ -791,43 +746,6 @@ impl HelperSession {
             self.last_shanten
         };
 
-        let mut opponents: Vec<OpponentUi> = match snap {
-            Some(s) if !self.last_opp_tenpai.is_empty() => self
-                .last_opp_tenpai
-                .iter()
-                .map(|&(seat, is_riichi, tenpai_rate)| {
-                    let score = s
-                        .players
-                        .get(seat as usize)
-                        .map(|pl| pl.score)
-                        .unwrap_or(25_000);
-                    OpponentUi {
-                        seat,
-                        relative_seat: relative_seat_label(s.our_seat, seat),
-                        score,
-                        is_riichi,
-                        tenpai_rate,
-                    }
-                })
-                .collect(),
-            Some(s) => s
-                .players
-                .iter()
-                .filter(|p| Some(p.seat) != s.our_seat)
-                .map(|p| OpponentUi {
-                    seat: p.seat,
-                    relative_seat: relative_seat_label(s.our_seat, p.seat),
-                    score: p.score,
-                    is_riichi: p.riichi_declared,
-                    tenpai_rate: if p.riichi_declared { 100.0 } else { 0.0 },
-                })
-                .collect(),
-            None => Vec::new(),
-        };
-        if let Some(our) = our_seat {
-            opponents.sort_by_key(|o| (o.seat + 4 - our) % 4);
-        }
-
         HudPayload {
             in_game,
             game_ended: self.game_ended,
@@ -854,7 +772,6 @@ impl HelperSession {
             bot_forced: self.last_forced,
             model_name: self.model_name.clone(),
             bot_candidates: self.last_candidates.clone(),
-            opponents,
         }
     }
 
@@ -1038,18 +955,6 @@ fn majsoul_tile_sort_key(tile: &str) -> u16 {
     };
     // Red 5 sits right before normal 5 in Majsoul hand sorting
     idx * 2 + if is_red { 0 } else { 1 }
-}
-
-fn relative_seat_label(our_seat: Option<u8>, seat: u8) -> String {
-    let Some(our) = our_seat else {
-        return format!("座{seat}");
-    };
-    match (seat + 4 - our) % 4 {
-        1 => "下家".into(),
-        2 => "对家".into(),
-        3 => "上家".into(),
-        _ => format!("座{seat}"),
-    }
 }
 
 #[cfg(test)]
