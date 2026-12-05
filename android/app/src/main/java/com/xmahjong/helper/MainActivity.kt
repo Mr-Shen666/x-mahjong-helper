@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.Toast
@@ -108,40 +109,20 @@ class MainActivity : ComponentActivity() {
         val coreVersion = MahjongCore.nativeGetVersion()
         sessionHandle = MahjongCore.nativeCreateSession()
 
-        jsBridge = HelperJsBridge { wsId, direction, bytes ->
+        jsBridge = HelperJsBridge(
+            onClose = { wsId ->
+                val handle = sessionHandle
+                if (handle != 0L) {
+                    MahjongCore.nativeCloseWs(handle, wsId)
+                }
+            }
+        ) { wsId, direction, bytes ->
             val handle = sessionHandle
             if (handle == 0L) return@HelperJsBridge
             val updatedJson = MahjongCore.nativeFeedFrame(handle, wsId, direction, bytes)
             if (updatedJson.isNotEmpty()) {
-                val runner = mortalRunner
-                val pendingObs = if (runner != null && runner.isReady) {
-                    MahjongCore.nativeTakeMortalObs(handle)
-                } else {
-                    null
-                }
-
-                if (pendingObs != null && runner != null) {
-                    // Run Mortal v4 ONNX inference BEFORE publishing HUD to avoid flicker
-                    val va = runner.infer(pendingObs)
-                    if (va != null) {
-                        var finalJson = MahjongCore.nativeSubmitMortalOutput(handle, va)
-                        // True 2-pass Mortal v4 inference for optimal Riichi declaration discard
-                        val reachObs = MahjongCore.nativeTakeReachObs(handle)
-                        if (reachObs != null) {
-                            val reachVa = runner.infer(reachObs)
-                            if (reachVa != null) {
-                                finalJson = MahjongCore.nativeSubmitReachOutput(handle, reachVa)
-                            }
-                        }
-                        if (finalJson.isNotEmpty()) {
-                            publishHudJson(finalJson)
-                        }
-                    } else {
-                        publishHudJson(updatedJson)
-                    }
-                } else {
-                    publishHudJson(updatedJson)
-                }
+                val inferredJson = runPendingMortalInference(handle)
+                publishHudJson(inferredJson ?: updatedJson)
             }
         }
 
@@ -153,10 +134,21 @@ class MainActivity : ComponentActivity() {
                 val handle = sessionHandle
                 if (handle != 0L) {
                     MahjongCore.nativeSetMortalEnabled(handle, runner.isReady)
-                    refreshHudSnapshot()
+                    val inferredJson = if (runner.isReady) {
+                        runPendingMortalInference(handle)
+                    } else {
+                        null
+                    }
+                    if (!inferredJson.isNullOrEmpty()) {
+                        publishHudJson(inferredJson)
+                    } else {
+                        refreshHudSnapshot()
+                    }
                 }
             }
         }, "MortalModelLoader").start()
+
+        val initialHudAlpha = loadHudAlpha()
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -164,7 +156,7 @@ class MainActivity : ComponentActivity() {
                 val pageState by pageStateFlow.collectAsState()
                 val autoPlayCfg by autoPlayFlow.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
-                var hudAlpha by remember { mutableFloatStateOf(0.85f) }
+                var hudAlpha by remember { mutableFloatStateOf(initialHudAlpha) }
                 var webViewKey by remember { mutableIntStateOf(0) }
 
                 Box(
@@ -249,6 +241,15 @@ class MainActivity : ComponentActivity() {
                                     ) {
                                         Text("重新加载", fontSize = 12.sp)
                                     }
+                                    if (!errState.rendererGone) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                pageStateFlow.value = GamePageState.Loaded
+                                            }
+                                        ) {
+                                            Text("继续等待", fontSize = 12.sp, color = Color(0xFF38BDF8))
+                                        }
+                                    }
                                     OutlinedButton(
                                         onClick = {
                                             errState.diagnostics?.let { diag ->
@@ -308,7 +309,10 @@ class MainActivity : ComponentActivity() {
                                     autoPlayer.cancelPendingRequeue()
                                 }
                             },
-                            onHudAlphaChange = { hudAlpha = it },
+                            onHudAlphaChange = {
+                                hudAlpha = it
+                                saveHudAlpha(it)
+                            },
                             onRestart = {
                                 autoPlayer.cancelAll()
                                 pageStateFlow.value = GamePageState.Loading
@@ -351,9 +355,37 @@ class MainActivity : ComponentActivity() {
         gameWebView?.resumeTimers()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            WindowInsetsControllerCompat(window, window.decorView).hide(
+                WindowInsetsCompat.Type.systemBars()
+            )
+        }
+    }
+
     override fun onPause() {
-        gameWebView?.onPause()
+        // Keep WebView rendering & JS timers running in split-screen / brief app switches
+        // so Mahjong Soul WebSocket heartbeats, AutoPlay, and Auto-Next-Match stay connected.
         super.onPause()
+    }
+
+    private fun runPendingMortalInference(handle: Long): String? {
+        val runner = mortalRunner
+        if (runner == null || !runner.isReady) return null
+        val pendingObs = MahjongCore.nativeTakeMortalObs(handle) ?: return null
+        val va = runner.infer(pendingObs) ?: return null
+        var finalJson = MahjongCore.nativeSubmitMortalOutput(handle, va)
+        // True 2-pass Mortal v4 inference for optimal Riichi discard & multi-option Kan
+        val secondObs = MahjongCore.nativeTakeReachObs(handle)
+        if (secondObs != null) {
+            val secondVa = runner.infer(secondObs) ?: FloatArray(0)
+            val secondJson = MahjongCore.nativeSubmitReachOutput(handle, secondVa)
+            if (secondJson.isNotEmpty()) {
+                finalJson = secondJson
+            }
+        }
+        return finalJson.takeIf { it.isNotEmpty() }
     }
 
     private fun publishHudJson(raw: String) {
@@ -361,7 +393,8 @@ class MainActivity : ComponentActivity() {
             val payload = json.decodeFromString<HudPayload>(raw)
             hudFlow.value = payload
             autoPlayer.onHudUpdate(payload, autoPlayFlow.value)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to process HUD payload", e)
         }
     }
 
@@ -396,6 +429,18 @@ class MainActivity : ComponentActivity() {
             .apply()
     }
 
+    private fun loadHudAlpha(): Float {
+        val prefs = getSharedPreferences("xmahjong_prefs", Context.MODE_PRIVATE)
+        return prefs.getFloat("hud_alpha", 0.85f).coerceIn(0.45f, 0.95f)
+    }
+
+    private fun saveHudAlpha(alpha: Float) {
+        getSharedPreferences("xmahjong_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putFloat("hud_alpha", alpha.coerceIn(0.45f, 0.95f))
+            .apply()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         autoPlayer.cancelAll()
@@ -411,5 +456,9 @@ class MainActivity : ComponentActivity() {
                 MahjongCore.nativeDestroySession(handleToDestroy)
             }
         }
+    }
+
+    companion object {
+        private const val TAG = "MainActivity"
     }
 }

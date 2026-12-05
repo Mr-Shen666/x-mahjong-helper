@@ -21,6 +21,17 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val envStore = System.getenv("SIGNING_STORE_FILE")?.takeIf { it.isNotBlank() }
+            storeFile = if (envStore != null) file(envStore) else file("xmahjong-release.p12")
+            storeType = System.getenv("SIGNING_STORE_TYPE")?.takeIf { it.isNotBlank() } ?: "PKCS12"
+            storePassword = System.getenv("SIGNING_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "xmahjong2026"
+            keyAlias = System.getenv("SIGNING_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "xmahjong"
+            keyPassword = System.getenv("SIGNING_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "xmahjong2026"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -28,8 +39,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign release builds with the debug key by default so CI APKs can be installed directly.
-            signingConfig = signingConfigs.getByName("debug")
+            // Consistent release signing key across all CI builds so APK updates install in-place
+            // without uninstalling or wiping Mahjong Soul WebView login state.
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

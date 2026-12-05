@@ -9,16 +9,35 @@ use tracing::debug;
 /// Softmax temperature over Mortal Q-values for HUD display percentages.
 const DISPLAY_TEMP: f32 = 0.10;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecondPassKind {
+    Reach,
+    Kan,
+}
+
+#[derive(Debug, Clone)]
+pub enum SecondPassUpdate {
+    Reach {
+        tile: String,
+        tsumogiri: bool,
+    },
+    Kan {
+        action: String,
+        tile: String,
+        consumed: Vec<String>,
+    },
+}
+
 /// Maintains a pure-Rust Mortal v4 `PlayerState` (from `libriichi`) for 4-player games,
 /// producing exact `(1012, 34)` float32 observations, decoding the 47-float `(V, A[46])`
 /// ONNX output of `style_reach_high.pth`, and supporting true 2-pass Mortal inference
-/// for optimal Riichi discard selection when multiple tenpai discards exist.
+/// for both optimal Riichi discard selection and multi-candidate Kan selection.
 pub struct MortalAdapter {
     state: PlayerState,
     seat: u8,
     pending_decision: bool,
     last_mask: [bool; ACTION_SPACE],
-    pending_reach_obs: Option<(Vec<f32>, [bool; ACTION_SPACE])>,
+    pending_second_obs: Option<(SecondPassKind, Vec<f32>, [bool; ACTION_SPACE])>,
 }
 
 impl MortalAdapter {
@@ -29,12 +48,16 @@ impl MortalAdapter {
             seat,
             pending_decision: false,
             last_mask: [false; ACTION_SPACE],
-            pending_reach_obs: None,
+            pending_second_obs: None,
         }
     }
 
     pub fn seat(&self) -> u8 {
         self.seat
+    }
+
+    pub fn can_act(&self) -> bool {
+        self.state.last_cans().can_act()
     }
 
     /// Feed an Akagi `MjaiEvent` into Mortal's `PlayerState`.
@@ -44,7 +67,7 @@ impl MortalAdapter {
             return false;
         };
 
-        self.pending_reach_obs = None;
+        self.pending_second_obs = None;
 
         self.pending_decision = match self.state.update(&mortal_ev) {
             Ok(cans) => cans.can_act(),
@@ -66,8 +89,10 @@ impl MortalAdapter {
         }
         let mut allowed = self.last_mask.iter().enumerate().filter(|(_, ok)| **ok);
         let (idx, _) = allowed.next()?;
-        // Reach includes a discard choice, which may need a second inference.
-        if allowed.next().is_some() || idx == 37 {
+        let multi_kan = idx == 42
+            && (self.state.ankan_candidates().len() + self.state.kakan_candidates().len()) > 1;
+        // Reach or multi-option Kan requires a second inference pass.
+        if allowed.next().is_some() || idx == 37 || multi_kan {
             return None;
         }
         self.pending_decision = false;
@@ -92,11 +117,13 @@ impl MortalAdapter {
     }
 
     pub fn has_pending_reach_obs(&self) -> bool {
-        self.pending_reach_obs.is_some()
+        self.pending_second_obs.is_some()
     }
 
     pub fn take_pending_reach_obs(&mut self) -> Option<Vec<f32>> {
-        self.pending_reach_obs.as_ref().map(|(obs, _)| obs.clone())
+        self.pending_second_obs
+            .as_ref()
+            .map(|(_, obs, _)| obs.clone())
     }
 
     pub fn can_win(&self, tsumo: bool) -> bool {
@@ -152,11 +179,10 @@ impl MortalAdapter {
 
     /// Decode Mortal v4 ONNX output (`va`: 47 floats = `[V, A_0..A_45]`) using the
     /// legal action mask from the latest decision point, returning top-3 candidates.
-    /// If the top recommendation is `Reach` and multiple legal tenpai discards exist,
-    /// prepares a second-pass `pending_reach_obs` so Kotlin can run exact Mortal v4
-    /// post-Reach discard inference.
+    /// If the top recommendation is `Reach` (with >=2 tenpai discards) or `Kan`
+    /// (with >=2 kan candidates), queues an exact second-pass observation.
     pub fn decode_va(&mut self, va: &[f32]) -> (Vec<BotCandidateUi>, bool) {
-        self.pending_reach_obs = None;
+        self.pending_second_obs = None;
         if va.len() < 1 + ACTION_SPACE {
             return (Vec::new(), false);
         }
@@ -185,7 +211,7 @@ impl MortalAdapter {
             .collect();
         scored.sort_by(|x, y| y.1.total_cmp(&x.1));
 
-        // If #1 choice is Reach (37) and >= 2 tenpai discards exist, queue exact 2nd-pass obs
+        // 2nd-pass Case A: #1 choice is Reach (37) and >= 2 tenpai discards exist
         if scored[0].0 == 37 && self.state.last_cans().can_discard {
             let mut tenpai_cands = self.state.discard_candidates_with_unconditional_tenpai_aka();
             if !tenpai_cands.iter().any(|&ok| ok) {
@@ -206,9 +232,23 @@ impl MortalAdapter {
                         .as_slice()
                         .map(|s| s.to_vec())
                         .unwrap_or_else(|| obs.iter().copied().collect());
-                    self.pending_reach_obs = Some((obs_flat, mask_arr));
+                    self.pending_second_obs = Some((SecondPassKind::Reach, obs_flat, mask_arr));
                 }
             }
+        } else if scored[0].0 == 42
+            && (self.state.ankan_candidates().len() + self.state.kakan_candidates().len()) >= 2
+        {
+            // 2nd-pass Case B: #1 choice is Kan (42) and >= 2 Ankan/Kakan options exist
+            let (obs, mask) = self.state.encode_obs(4, true);
+            let mut mask_arr = [false; ACTION_SPACE];
+            for (i, &b) in mask.iter().take(ACTION_SPACE).enumerate() {
+                mask_arr[i] = b;
+            }
+            let obs_flat = obs
+                .as_slice()
+                .map(|s| s.to_vec())
+                .unwrap_or_else(|| obs.iter().copied().collect());
+            self.pending_second_obs = Some((SecondPassKind::Kan, obs_flat, mask_arr));
         }
 
         // Softmax over legal Q-values for clean HUD probability bars
@@ -232,23 +272,38 @@ impl MortalAdapter {
         (candidates, forced)
     }
 
-    /// Decode the second-pass post-Reach ONNX output (`va`: 47 floats) to select the
-    /// exact Mortal v4 Riichi declaration discard tile.
-    pub fn decode_reach_va(&mut self, va: &[f32]) -> Option<(String, bool)> {
-        let (_, reach_mask) = self.pending_reach_obs.take()?;
+    /// Decode the second-pass ONNX output (`va`: 47 floats) for either post-Reach discard
+    /// selection or multi-option Kan selection. Clears `pending_second_obs` unconditionally
+    /// even if `va` is empty (so an inference failure never deadlocks `decision_seq`).
+    pub fn decode_second_pass_va(&mut self, va: &[f32]) -> Option<SecondPassUpdate> {
+        let (kind, _, mask) = self.pending_second_obs.take()?;
         if va.len() < 1 + ACTION_SPACE {
             return None;
         }
         let a = &va[1..1 + ACTION_SPACE];
         let best_idx = (0..=36)
-            .filter(|&i| reach_mask[i])
+            .filter(|&i| mask[i])
             .max_by(|&i, &j| a[i].total_cmp(&a[j]))?;
-        let tile = Tile::try_from(best_idx).ok()?.to_string();
-        let tsumogiri = self
-            .state
-            .last_self_tsumo()
-            .is_some_and(|t| t.as_usize() == best_idx);
-        Some((tile, tsumogiri))
+        match kind {
+            SecondPassKind::Reach => {
+                let tile = Tile::try_from(best_idx).ok()?.to_string();
+                let tsumogiri = self
+                    .state
+                    .last_self_tsumo()
+                    .is_some_and(|t| t.as_usize() == best_idx);
+                Some(SecondPassUpdate::Reach { tile, tsumogiri })
+            }
+            SecondPassKind::Kan => {
+                let chosen = Tile::try_from(best_idx).ok()?;
+                let (action, tile, consumed) = self.build_kan_choice(Some(chosen), a);
+                let tile = tile?;
+                Some(SecondPassUpdate::Kan {
+                    action,
+                    tile,
+                    consumed,
+                })
+            }
+        }
     }
 
     /// Fallback single-pass Riichi discard selector (used when only 1 tenpai discard exists
@@ -265,7 +320,11 @@ impl MortalAdapter {
             .iter()
             .enumerate()
             .filter(|&(_, &ok)| ok)
-            .max_by(|&(i, _), &(j, _)| a[i].total_cmp(&a[j]))
+            .max_by(|&(i, _), &(j, _)| {
+                let ai = a.get(i).copied().unwrap_or(0.0);
+                let aj = a.get(j).copied().unwrap_or(0.0);
+                ai.total_cmp(&aj)
+            })
             .map(|(i, _)| i);
         let Some(idx) = best_idx else {
             return (None, false);
@@ -276,6 +335,76 @@ impl MortalAdapter {
             .last_self_tsumo()
             .is_some_and(|t| t.as_usize() == idx);
         (tile, tsumogiri)
+    }
+
+    fn build_kan_choice(
+        &self,
+        explicit_tile: Option<Tile>,
+        a: &[f32],
+    ) -> (String, Option<String>, Vec<String>) {
+        let cans = self.state.last_cans();
+        let akas = self.state.akas_in_hand();
+
+        let make_four_tiles = |t: Tile| -> Vec<String> {
+            let base_idx = t.deaka().as_usize();
+            let normal = t.deaka().to_string();
+            let mut v = vec![normal.clone(); 4];
+            if base_idx < 27 && base_idx % 9 == 4 && akas[base_idx / 9] {
+                if let Ok(red) = Tile::try_from(34 + base_idx / 9) {
+                    v[0] = red.to_string();
+                }
+            }
+            v
+        };
+
+        if let Some(chosen) = explicit_tile {
+            let chosen_deaka = chosen.deaka();
+            if cans.can_ankan
+                && self
+                    .state
+                    .ankan_candidates()
+                    .iter()
+                    .any(|t| t.deaka() == chosen_deaka)
+            {
+                let s = chosen_deaka.to_string();
+                return ("ankan".into(), Some(s), make_four_tiles(chosen_deaka));
+            }
+            if cans.can_kakan
+                && self
+                    .state
+                    .kakan_candidates()
+                    .iter()
+                    .any(|t| t.deaka() == chosen_deaka)
+            {
+                let s = chosen_deaka.to_string();
+                return ("kakan".into(), Some(s), make_four_tiles(chosen_deaka));
+            }
+        }
+
+        // Single-pass fallback: rank all legal ankan & kakan candidates by advantage `a[tid]`
+        let mut options: Vec<(&str, Tile)> = Vec::new();
+        if cans.can_ankan {
+            for &t in self.state.ankan_candidates() {
+                options.push(("ankan", t));
+            }
+        }
+        if cans.can_kakan {
+            for &t in self.state.kakan_candidates() {
+                options.push(("kakan", t));
+            }
+        }
+        if let Some(&(act, best_tile)) = options.iter().max_by(|&&(_, t1), &&(_, t2)| {
+            let s1 = a.get(t1.as_usize()).copied().unwrap_or(0.0);
+            let s2 = a.get(t2.as_usize()).copied().unwrap_or(0.0);
+            s1.total_cmp(&s2)
+        }) {
+            let s = best_tile.deaka().to_string();
+            return (act.into(), Some(s), make_four_tiles(best_tile));
+        }
+
+        let last_tile = self.state.last_kawa_tile().map(|t| t.to_string());
+        let consumed = last_tile.clone().into_iter().collect();
+        ("daiminkan".into(), last_tile, consumed)
     }
 
     /// Compute the exact 2 tiles consumed from our hand for Chi (Low=38, Mid=39, High=40),
@@ -390,31 +519,11 @@ impl MortalAdapter {
                 call_option_count: 0,
             },
             42 => {
-                let cans = self.state.last_cans();
-                let act = if cans.can_ankan {
-                    "ankan"
-                } else if cans.can_kakan {
-                    "kakan"
-                } else {
-                    "daiminkan"
-                };
-                let kan_tile = if cans.can_ankan {
-                    self.state
-                        .ankan_candidates()
-                        .first()
-                        .map(|t| t.to_string())
-                } else if cans.can_kakan {
-                    self.state
-                        .kakan_candidates()
-                        .first()
-                        .map(|t| t.to_string())
-                } else {
-                    last_tile
-                };
+                let (act, kan_tile, consumed) = self.build_kan_choice(None, a);
                 BotCandidateUi {
-                    action: act.into(),
-                    tile: kan_tile.clone(),
-                    consumed: kan_tile.into_iter().collect(),
+                    action: act,
+                    tile: kan_tile,
+                    consumed,
                     prob_pct,
                     tsumogiri: false,
                     call_option_idx: None,

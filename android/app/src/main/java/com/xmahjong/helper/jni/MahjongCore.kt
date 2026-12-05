@@ -14,6 +14,7 @@ object MahjongCore {
     external fun nativeCreateSession(): Long
     external fun nativeDestroySession(handle: Long)
     external fun nativeReset(handle: Long)
+    external fun nativeCloseWs(handle: Long, wsId: Int)
     external fun nativeFeedFrame(handle: Long, wsId: Int, direction: Int, data: ByteArray): String
     external fun nativeGetHudJson(handle: Long): String
     external fun nativeSetMortalEnabled(handle: Long, enabled: Boolean)
