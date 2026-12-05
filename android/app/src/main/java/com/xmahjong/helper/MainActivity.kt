@@ -302,7 +302,10 @@ class MainActivity : ComponentActivity() {
                                 autoPlayFlow.value = nextCfg
                                 saveAutoPlayConfig(nextCfg)
                                 if (!nextCfg.enabled) {
-                                    autoPlayer.cancelAll()
+                                    autoPlayer.cancelPendingMove()
+                                }
+                                if (!nextCfg.autoNextMatch) {
+                                    autoPlayer.cancelPendingRequeue()
                                 }
                             },
                             onHudAlphaChange = { hudAlpha = it },

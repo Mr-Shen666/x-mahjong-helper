@@ -184,8 +184,10 @@ impl HelperSession {
         self.hud_json()
     }
 
-    /// Encode a raw Mahjong Soul Lobby Request frame for `.lq.Lobby.matchGame`.
-    /// Format: `[0x02, msg_id_lo, msg_id_hi, Wrapper(".lq.Lobby.matchGame", ReqJoinMatchQueue)]`.
+    /// Encode a raw Mahjong Soul Lobby Request frame for `.lq.Lobby.startUnifiedMatch`.
+    /// Format: `[0x02, msg_id_lo, msg_id_hi, Wrapper(".lq.Lobby.startUnifiedMatch", ReqStartUnifiedMatch)]`.
+    /// Modern Majsoul deprecated `.lq.Lobby.matchGame` (returns error 1306); ranked 4p queues
+    /// use `.lq.Lobby.startUnifiedMatch` with `match_sid = "1:<mode_id>"`.
     pub fn build_match_game_frame(
         &self,
         mode_id: u32,
@@ -197,10 +199,12 @@ impl HelperSession {
         } else {
             fallback_version
         };
+        let match_sid = format!("1:{mode_id}");
         let mut req = Vec::new();
-        // field 1: uint32 match_mode = 1
-        req.push(0x08);
-        encode_varint(&mut req, mode_id as u64);
+        // field 1: string match_sid = 1
+        req.push(0x0a);
+        encode_varint(&mut req, match_sid.len() as u64);
+        req.extend_from_slice(match_sid.as_bytes());
         // field 2: string client_version_string = 2
         if !ver.is_empty() {
             req.push(0x12);
@@ -208,7 +212,7 @@ impl HelperSession {
             req.extend_from_slice(ver.as_bytes());
         }
 
-        let method = b".lq.Lobby.matchGame";
+        let method = b".lq.Lobby.startUnifiedMatch";
         let mut wrapper = Vec::with_capacity(method.len() + req.len() + 12);
         // field 1: string name = 1
         wrapper.push(0x0a);
@@ -1124,5 +1128,20 @@ mod power_and_scoring_tests {
         assert_eq!(hud.hand_tiles.len(), 14);
         assert_eq!(hud.hand_tiles[1], "3m");
         assert_eq!(hud.hand_tiles[13], "W");
+    }
+
+    #[test]
+    fn match_game_frame_encodes_start_unified_match() {
+        let session = HelperSession::new(Platform::Majsoul);
+        let frame = session.build_match_game_frame(9, 0x8001, "WebGL_2022-0.16.257");
+        let mut parser = crate::bridge::majsoul::parser::LiqiParser::new();
+        let parsed = parser.parse(&frame).expect("valid startUnifiedMatch frame");
+        assert_eq!(parsed.method_name.as_ref(), ".lq.Lobby.startUnifiedMatch");
+        assert_eq!(parsed.msg_id, Some(0x8001));
+        assert_eq!(parsed.payload["match_sid"].as_str(), Some("1:9"));
+        assert_eq!(
+            parsed.payload["client_version_string"].as_str(),
+            Some("WebGL_2022-0.16.257")
+        );
     }
 }

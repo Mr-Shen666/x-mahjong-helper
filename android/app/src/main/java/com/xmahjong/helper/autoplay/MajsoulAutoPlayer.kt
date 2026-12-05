@@ -25,6 +25,7 @@ class MajsoulAutoPlayer(
     private val buildMatchGameFrame: (modeId: Int, msgId: Int, fallbackVersion: String) -> ByteArray?
 ) {
     private val handler = Handler(Looper.getMainLooper())
+    private val scheduleLock = Any()
     @Volatile private var latestDecisionSeq: Long = 0L
     @Volatile private var currentlyInGame: Boolean = false
     private var lastActedSeq: Long = -1L
@@ -125,8 +126,10 @@ class MajsoulAutoPlayer(
                 scheduleAttempt(snapshotHud, cand, RETRY_INTERVAL_MS, attempt + 1)
             }
         }
-        pendingMoveRunnable = runnable
-        handler.postDelayed(runnable, delayMs)
+        synchronized(scheduleLock) {
+            pendingMoveRunnable = runnable
+            handler.postDelayed(runnable, delayMs)
+        }
     }
 
     private fun executeDecision(hud: HudPayload, cand: BotCandidateUi, attempt: Int) {
@@ -262,33 +265,35 @@ class MajsoulAutoPlayer(
 
     /**
      * Post-game auto-requeue compatible with both Unity WebGL (via live Lobby WebSocket
-     * binary Protobuf `.lq.Lobby.matchGame` injection) and legacy LayaAir (`app.NetAgent`).
+     * binary Protobuf `.lq.Lobby.startUnifiedMatch` injection) and legacy LayaAir (`app.NetAgent`).
      */
     private fun scheduleAutoNextMatch(modeId: Int, lobbyWsId: Int?) {
         cancelPendingRequeue()
 
-        // Tap settlement "Confirm" button multiple times to clear score / rank / bond popups
-        val confirmDelays = listOf(5500L, 8500L, 11500L, 14500L)
-        for (d in confirmDelays) {
-            val r = Runnable {
-                if (currentlyInGame) return@Runnable
-                webViewProvider()?.let { wv ->
-                    tapNormalized(wv, 14.3, 8.2)
+        // Tap settlement "Confirm" button multiple times to clear score / rank / bond / event popups
+        val confirmDelays = listOf(5500L, 8500L, 11500L, 14500L, 17500L)
+        val requeueDelays = listOf(18500L, 26000L, 35000L)
+        synchronized(scheduleLock) {
+            for (d in confirmDelays) {
+                val r = Runnable {
+                    if (currentlyInGame) return@Runnable
+                    webViewProvider()?.let { wv ->
+                        tapNormalized(wv, 14.3, 8.2)
+                    }
                 }
+                pendingRequeueRunnables.add(r)
+                handler.postDelayed(r, d)
             }
-            pendingRequeueRunnables.add(r)
-            handler.postDelayed(r, d)
-        }
 
-        // Send `.lq.Lobby.matchGame` over the live Lobby WebSocket (works on Unity WebGL!)
-        val requeueDelays = listOf(16500L, 23000L)
-        for (d in requeueDelays) {
-            val r = Runnable {
-                if (currentlyInGame) return@Runnable
-                sendLobbyMatchGame(modeId, lobbyWsId)
+            // Send `.lq.Lobby.startUnifiedMatch` over the live Lobby WebSocket (works on Unity WebGL!)
+            for (d in requeueDelays) {
+                val r = Runnable {
+                    if (currentlyInGame) return@Runnable
+                    sendLobbyMatchGame(modeId, lobbyWsId)
+                }
+                pendingRequeueRunnables.add(r)
+                handler.postDelayed(r, d)
             }
-            pendingRequeueRunnables.add(r)
-            handler.postDelayed(r, d)
         }
     }
 
@@ -307,13 +312,13 @@ class MajsoulAutoPlayer(
 
             if (info?.optBoolean("ok") == true) {
                 val wsId = info.optInt("wsId", -1)
-                val nextMsgId = info.optInt("nextMsgId", 1001)
+                val nextMsgId = info.optInt("nextMsgId", 0x8001)
                 val webglVer = info.optString("ver", "")
                 val frameBytes = buildMatchGameFrame(modeId, nextMsgId, webglVer)
                 if (wsId > 0 && frameBytes != null && frameBytes.isNotEmpty()) {
                     val b64 = Base64.encodeToString(frameBytes, Base64.NO_WRAP)
                     wv.evaluateJavascript("window.__xmhSendBinary($wsId, '$b64')") { res ->
-                        Log.i(TAG, "Unity WS auto-requeue mode=$modeId ws=$wsId res=$res")
+                        Log.i(TAG, "Unity WS startUnifiedMatch mode=1:$modeId ws=$wsId res=$res")
                     }
                     return@evaluateJavascript
                 }
@@ -324,15 +329,21 @@ class MajsoulAutoPlayer(
                 (function() {
                   try {
                     if (window.app && app.NetAgent && app.NetAgent.sendReq2Lobby) {
-                      app.NetAgent.sendReq2Lobby('Lobby', 'matchGame', { match_mode: $modeId }, function(){});
-                      return 'queued_legacy:$modeId';
+                      var ver = (window.GameMgr && GameMgr.Inst && GameMgr.Inst.getClientVersion)
+                        ? GameMgr.Inst.getClientVersion()
+                        : '';
+                      app.NetAgent.sendReq2Lobby('Lobby', 'startUnifiedMatch', {
+                        match_sid: '1:$modeId',
+                        client_version_string: ver
+                      }, function(){});
+                      return 'queued_legacy:1:$modeId';
                     }
                   } catch (e) { return 'err:' + e; }
                   return 'no_lobby';
                 })();
             """.trimIndent()
             wv.evaluateJavascript(fallbackJs) { res ->
-                Log.i(TAG, "Legacy auto-requeue mode=$modeId res=$res")
+                Log.i(TAG, "Legacy startUnifiedMatch mode=1:$modeId res=$res")
             }
         }
     }
@@ -402,14 +413,18 @@ class MajsoulAutoPlayer(
         cancelPendingRequeue()
     }
 
-    private fun cancelPendingMove() {
-        pendingMoveRunnable?.let { handler.removeCallbacks(it) }
-        pendingMoveRunnable = null
+    fun cancelPendingMove() {
+        synchronized(scheduleLock) {
+            pendingMoveRunnable?.let { handler.removeCallbacks(it) }
+            pendingMoveRunnable = null
+        }
     }
 
-    private fun cancelPendingRequeue() {
-        pendingRequeueRunnables.forEach { handler.removeCallbacks(it) }
-        pendingRequeueRunnables.clear()
+    fun cancelPendingRequeue() {
+        synchronized(scheduleLock) {
+            pendingRequeueRunnables.forEach { handler.removeCallbacks(it) }
+            pendingRequeueRunnables.clear()
+        }
     }
 
     private fun stripAka(tile: String): String =

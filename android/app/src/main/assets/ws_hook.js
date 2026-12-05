@@ -93,8 +93,13 @@
       ? ('web-' + window.__webglProductVersion)
       : '';
     if (!entry) return JSON.stringify({ ok: false, ver });
-    const nextMsgId = ((entry.maxMsgId || 1000) + 1) & 0xffff;
-    entry.maxMsgId = nextMsgId;
+    // Use high-bit msgId range (0x8001..0xfffe) so injected requests never collide
+    // with Unity's own sequential 1, 2, 3... RPC correlation IDs.
+    let nextMsgId = ((entry.injectedMsgId || 0x8000) + 1) & 0xffff;
+    if (nextMsgId < 0x8001 || nextMsgId === 0xffff) {
+      nextMsgId = 0x8001;
+    }
+    entry.injectedMsgId = nextMsgId;
     return JSON.stringify({ ok: true, wsId: entry.wsId, nextMsgId, ver });
   };
 
@@ -118,7 +123,7 @@
         : new NativeWebSocket(url);
 
     const origSend = ws.send.bind(ws);
-    wsRegistry[wsId] = { wsId, ws, origSend, maxMsgId: 0 };
+    wsRegistry[wsId] = { wsId, ws, origSend, maxMsgId: 0, injectedMsgId: 0x8000 };
 
     ws.send = function (data) {
       forwardFrame(wsId, 0, data);
