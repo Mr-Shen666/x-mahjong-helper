@@ -32,6 +32,7 @@ class MajsoulAutoPlayer(
     private var roundStartedAtMs: Long = 0L
     private var wasGameEnded: Boolean = false
     private var pendingMoveRunnable: Runnable? = null
+    private val pendingStepRunnables = mutableListOf<Runnable>()
     private var pendingRequeueRunnables = mutableListOf<Runnable>()
 
     fun onHudUpdate(hud: HudPayload, config: AutoPlayConfig) {
@@ -138,24 +139,21 @@ class MajsoulAutoPlayer(
             }
             "reach" -> {
                 val pt = if (cand.tile != null) resolveDiscardCoord(hud, cand) else null
-                if (attempt >= 1 && pt != null) {
-                    // Retry #1 and beyond: the Reach button already succeeded (or the first
-                    // attempt was swallowed before the button press registered — either way
-                    // clicking Reach again risks triggering Cancel-Riichi). Re-tap the discard
-                    // tile only. If Reach actually did NOT succeed the tile tap is a no-op
-                    // because the tile-select mode isn't active yet, and the next retry will
-                    // try again.
+                if (attempt == 1 && pt != null) {
+                    // Retry #1: if Attempt 0's Reach button succeeded and only the discard tap
+                    // was swallowed during transition, re-tap the discard tile alone.
                     doubleTapTile(wv, hud.decisionSeq, pt)
                 } else {
-                    // Attempt 0: click Riichi button then, after the UI opens tile-select
-                    // mode (~550 ms), double-tap the chosen discard tile.
+                    // Attempt 0 (or final fallback Attempt 2 if both prior attempts failed):
+                    // click Reach (always at slot >= 1, distinct from slot 0 Cancel/Pass), wait
+                    // for tile-select mode (~620 ms), then double-tap the chosen discard tile.
                     clickActionButton(wv, hud.availableOps, "reach")
                     if (pt != null) {
-                        handler.postDelayed({
+                        postStepDelayed(620L) {
                             if (latestDecisionSeq == hud.decisionSeq) {
                                 doubleTapTile(wv, hud.decisionSeq, pt)
                             }
-                        }, 550L)
+                        }
                     }
                 }
             }
@@ -182,11 +180,11 @@ class MajsoulAutoPlayer(
                 } else {
                     clickActionButton(wv, hud.availableOps, cand.action)
                     if (secondaryPt != null) {
-                        handler.postDelayed({
+                        postStepDelayed(450L) {
                             if (latestDecisionSeq == hud.decisionSeq) {
                                 tapNormalized(wv, secondaryPt.first, secondaryPt.second)
                             }
-                        }, 450L)
+                        }
                     }
                 }
             }
@@ -198,11 +196,21 @@ class MajsoulAutoPlayer(
 
     private fun doubleTapTile(wv: WebView, seq: Long, pt: Pair<Double, Double>) {
         tapNormalized(wv, pt.first, pt.second)
-        handler.postDelayed({
+        postStepDelayed(135L) {
             if (latestDecisionSeq == seq) {
                 tapNormalized(wv, pt.first, pt.second)
             }
-        }, 135L)
+        }
+    }
+
+    private fun postStepDelayed(delayMs: Long, block: () -> Unit) {
+        lateinit var r: Runnable
+        r = Runnable {
+            pendingStepRunnables.remove(r)
+            block()
+        }
+        pendingStepRunnables.add(r)
+        handler.postDelayed(r, delayMs)
     }
 
     /**
@@ -253,18 +261,17 @@ class MajsoulAutoPlayer(
         availableOps: List<String>,
         targetOp: String
     ) {
+        // Mahjong Soul renders ankan, kakan, and daiminkan as a single unified "杠" button.
+        val canonicalTarget = canonicalButtonOp(targetOp)
         val ops = buildList {
-            addAll(availableOps)
-            if (!contains(targetOp)) add(targetOp)
+            availableOps.forEach { add(canonicalButtonOp(it)) }
+            if (!contains(canonicalTarget)) add(canonicalTarget)
             // Majsoul always places the "跳过" (Pass) button at slot 0 whenever any action button shows
             if (!contains("pass")) add("pass")
         }
         val sorted = ops.distinct().sortedBy { opPriority(it) }
-        val rawIdx = sorted.indexOf(targetOp)
-        // indexOf returns -1 when targetOp is somehow absent after the buildList above
-        // (should never happen, but guard anyway). A negative or out-of-range index must
-        // not silently resolve to slot 0 (the Pass/跳过 coordinate), which would skip the
-        // intended action entirely. Log and bail out instead.
+        val rawIdx = sorted.indexOf(canonicalTarget)
+        // Guard against out-of-range indices so they never silently coerce to slot 0 (Pass/跳过).
         if (rawIdx < 0 || rawIdx > ACTIONS.lastIndex) {
             Log.w(TAG, "clickActionButton: $targetOp resolves to slot $rawIdx (sorted=$sorted); skipping tap")
             return
@@ -418,6 +425,8 @@ class MajsoulAutoPlayer(
     private fun cancelPendingMove() {
         pendingMoveRunnable?.let { handler.removeCallbacks(it) }
         pendingMoveRunnable = null
+        pendingStepRunnables.forEach { handler.removeCallbacks(it) }
+        pendingStepRunnables.clear()
     }
 
     private fun cancelPendingRequeue() {
@@ -428,11 +437,16 @@ class MajsoulAutoPlayer(
     private fun stripAka(tile: String): String =
         if (tile.endsWith("r")) tile.dropLast(1) else tile
 
+    private fun canonicalButtonOp(op: String): String = when (op) {
+        "ankan", "kakan" -> "kan"
+        else -> op
+    }
+
     private fun opPriority(op: String): Int = when (op) {
         "pass" -> 0
         "zimo", "ron", "hora" -> 1
         "reach", "daiminkan" -> 2
-        "pon", "ankan", "kakan" -> 3
+        "pon", "kan", "ankan", "kakan" -> 3
         "chi" -> 4
         "kyushu" -> 5
         else -> 99

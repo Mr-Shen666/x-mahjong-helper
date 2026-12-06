@@ -58,9 +58,11 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Run Rust core check
+      - name: Run Rust core check & unit tests
         working-directory: rust
-        run: cargo check --workspace
+        run: |
+          cargo check --workspace
+          cargo test --workspace
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4

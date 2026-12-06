@@ -170,6 +170,12 @@ pub struct MajsoulBridge {
     /// tracking a ron on a kan / babei would attribute the win to the
     /// wrong player. Reset at every `start_kyoku`.
     last_revealed_tile_actor: Option<Actor>,
+    /// Exact 3-tile sets (`[pai, consumed0, consumed1]`) recorded when any seat
+    /// calls `ActionChiPengGang(pon)` in the current kyoku. Consumed on a later
+    /// `ActionAnGangAddGang(kakan)` so `MjaiEvent::Kakan.consumed` reflects the
+    /// actual red-five composition (including 0-aka / 2-aka custom rooms) rather
+    /// than guessing from the newly added 4th tile alone.
+    pon_melds: [Vec<[String; 3]>; 4],
     /// Seat that just declared riichi via `ActionDiscardTile.is_liqi`.
     /// Drained as a `reach_accepted` event prepended to the *next* action
     /// (per mjai state machine: declaration tile must pass through before
@@ -219,6 +225,7 @@ impl MajsoulBridge {
             dora_timing: None,
             deferred_doras: Vec::new(),
             last_revealed_tile_actor: None,
+            pon_melds: Default::default(),
             pending_reach_accepted: None,
             num_players: 4,
             time_budget: None,
@@ -890,6 +897,9 @@ impl MajsoulBridge {
                 let consumed: [String; 2] = consumed
                     .try_into()
                     .map_err(|_| anyhow::anyhow!("pon consumed array conversion failed"))?;
+                if let Some(slot) = self.pon_melds.get_mut(actor as usize) {
+                    slot.push([pai.clone(), consumed[0].clone(), consumed[1].clone()]);
+                }
                 MjaiEvent::Pon {
                     actor,
                     target,
@@ -961,7 +971,17 @@ impl MajsoulBridge {
                 }
             }
             AN_GANG_ADD_GANG_ADD => {
-                let consumed = kakan_consumed(&pai);
+                let normal = pai.trim_end_matches('r');
+                let recorded = self.pon_melds.get_mut(actor as usize).and_then(|slot| {
+                    let pos = slot
+                        .iter()
+                        .position(|m| m[0].trim_end_matches('r') == normal)?;
+                    let mut tiles = slot.swap_remove(pos);
+                    // Canonical mjai order places any red five first (e.g. `["5mr", "5m", "5m"]`).
+                    tiles.sort_by_key(|t| !t.ends_with('r'));
+                    Some(tiles)
+                });
+                let consumed = recorded.unwrap_or_else(|| kakan_consumed(&pai));
                 // 後乗り: dora flips after rinshan tsumo, before dahai.
                 self.deferred_doras.append(&mut new_markers);
                 self.dora_timing = Some(DoraTiming::PendingAfterRinshan);
@@ -1205,6 +1225,9 @@ impl MajsoulBridge {
         self.deferred_doras.clear();
         self.last_revealed_tile_actor = None;
         self.pending_reach_accepted = None;
+        for slot in &mut self.pon_melds {
+            slot.clear();
+        }
 
         Ok(vec![
             MjaiEvent::StartKyoku {
@@ -1809,10 +1832,10 @@ mod tests {
         }
     }
 
-    /// The client's per-kyoku report reaches the mouse feed, keyed to its
-    /// game, and produces no mjai event; a response to it does not.
+    /// On Android `LogReportSample` is a no-op stub (`from_payload` returns `None`),
+    /// so `logReport` requests and responses must both produce zero mjai events.
     #[test]
-    fn log_reports_reach_the_mouse_feed() {
+    fn log_reports_are_ignored_cleanly_on_android() {
         let (tx, mut rx) = broadcast::channel(4);
         let mut bridge = MajsoulBridge::new(None, None).with_mouse_reports(Some(tx));
         let payload = json!({
@@ -1820,13 +1843,12 @@ mod tests {
             "e": 300, "f": 600, "uuid": "fake-game-uuid", "c": {"device_id": "fake"}, "v": 1
         });
         assert!(bridge
-            .dispatch(&req(METHOD_LOG_REPORT, payload.clone()))
+            .dispatch(&req(METHOD_LOG_REPORT, payload))
             .is_empty());
-        let got = rx.try_recv().unwrap();
-        assert_eq!(got.d, 1234);
-        assert_eq!((got.chang, got.ju), (1, 2));
-        assert_eq!(got.game_id, Some(stable_game_id("fake-game-uuid")));
-        bridge.dispatch(&resp(METHOD_LOG_REPORT, json!({})));
+        assert!(rx.try_recv().is_err());
+        assert!(bridge
+            .dispatch(&resp(METHOD_LOG_REPORT, json!({})))
+            .is_empty());
         assert!(rx.try_recv().is_err());
     }
 
@@ -2970,6 +2992,68 @@ mod tests {
             super::kakan_consumed("9p"),
             ["9p", "9p", "9p"].map(String::from)
         );
+    }
+
+    #[test]
+    fn kakan_uses_recorded_pon_red_five_composition() {
+        let mut bridge = MajsoulBridge::new(None, None);
+        bridge.seat = Some(0);
+
+        // 1. Plain pon of three normal 5m (e.g. 0-aka room), then kakan plain 5m:
+        // must NOT fabricate a phantom 5mr.
+        bridge.dispatch(&action_msg(
+            ACTION_CHI_PENG_GANG,
+            json!({
+                "seat": 2,
+                "type": 1,
+                "tiles": ["5m", "5m", "5m"],
+                "froms": [2, 2, 1],
+            }),
+        ));
+        let evs = bridge.dispatch(&action_msg(
+            ACTION_AN_GANG_ADD_GANG,
+            json!({ "seat": 2, "type": 2, "tiles": "5m" }),
+        ));
+        match &evs[0] {
+            MjaiEvent::Kakan {
+                actor,
+                pai,
+                consumed,
+            } => {
+                assert_eq!(*actor, 2);
+                assert_eq!(pai, "5m");
+                assert_eq!(consumed, &["5m", "5m", "5m"].map(String::from));
+            }
+            other => panic!("expected Kakan, got {other:?}"),
+        }
+
+        // 2. Pon containing red 5p (`0p`), then kakan plain 5p:
+        // records and emits canonical `["5pr", "5p", "5p"]`.
+        bridge.dispatch(&action_msg(
+            ACTION_CHI_PENG_GANG,
+            json!({
+                "seat": 1,
+                "type": 1,
+                "tiles": ["5p", "0p", "5p"],
+                "froms": [0, 1, 1],
+            }),
+        ));
+        let evs = bridge.dispatch(&action_msg(
+            ACTION_AN_GANG_ADD_GANG,
+            json!({ "seat": 1, "type": 2, "tiles": "5p" }),
+        ));
+        match &evs[0] {
+            MjaiEvent::Kakan {
+                actor,
+                pai,
+                consumed,
+            } => {
+                assert_eq!(*actor, 1);
+                assert_eq!(pai, "5p");
+                assert_eq!(consumed, &["5pr", "5p", "5p"].map(String::from));
+            }
+            other => panic!("expected Kakan, got {other:?}"),
+        }
     }
 
     /// Pon by us on actor 1's discard. Three of the four entries in

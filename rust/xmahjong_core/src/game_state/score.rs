@@ -141,6 +141,32 @@ pub fn evaluate_hora_4p(state: &GameState, actor: u8, is_tsumo: bool) -> Option<
             win_tile: tid_to_mjai(win_tile_136),
         });
     }
+    if result.yakuman {
+        let mut closed_13 = evaluator.hand.counts;
+        let win_34 = win_tile_136 / 4;
+        // On tsumo `player.hand` holds 3k+2 tiles (already including `drawn_tile`);
+        // peel one copy of `win_34` so `majsoul_yakuman_multiplier` always receives
+        // the pre-win 3k+1 closed hand on both tsumo and ron.
+        if player.hand.len() % 3 == 2 {
+            closed_13[win_34 as usize] = closed_13[win_34 as usize].saturating_sub(1);
+        }
+        let snap_melds: Vec<MeldSnapshot> = player.melds.iter().map(MeldSnapshot::from).collect();
+        let multiple =
+            majsoul_yakuman_multiplier(&closed_13, &snap_melds, win_34, is_tsumo, false);
+        let dealer = actor == state.oya;
+        return Some(HoraScoreInfo {
+            points: (if dealer { 48_000 } else { 32_000 }) * multiple
+                + 300 * u32::from(state.honba),
+            han: if multiple > 1 {
+                13 * multiple
+            } else {
+                result.han
+            },
+            fu: result.fu,
+            yakuman: true,
+            win_tile: tid_to_mjai(win_tile_136),
+        });
+    }
     let points = if is_tsumo {
         let oya_seat = state.oya;
         if actor == oya_seat {
@@ -317,10 +343,12 @@ fn majsoul_yakuman_multiplier(
         if ankan_count + closed_trips_13 == 4
             && closed_ones_13 == 1
             && closed_other_13 == 0
-            // Tanki: the win tile is the lone single in the 13-tile hand.
-            // On tsumo it sits at count 1; on ron it is not in the hand
-            // yet (count 0) — both are the tanki shape.
-            && matches!(closed_13[win_34 as usize], 0 | 1)
+            // `closed_13` is always the pre-win 3k+1 closed hand (on both ron and tsumo),
+            // so the lone tanki wait tile sits in `closed_13` at count 1. Requiring `== 1`
+            // prevents composite hands (e.g. `PPP FFF CCC 222m 3m` winning on `4m` as
+            // `234m + 22m`, which is single-yakuman Daisangen only) from falsely matching
+            // Suuankou Tanki.
+            && closed_13[win_34 as usize] == 1
         {
             ym += 2;
         } else if is_tsumo {
@@ -1285,5 +1313,134 @@ mod tests {
         assert_eq!(waits[2].left, 3);
         assert_eq!(waits[2].ron_points, Some(1000)); // Pinfu(1) 30fu = 1000
         assert_eq!(waits[2].tsumo_points, Some(1500)); // MenzenTsumo+Pinfu 2han 20fu = 400*2+700 = 1500
+    }
+
+    #[test]
+    fn suuankou_tanki_scores_double_yakuman_on_ron_and_tsumo() {
+        use crate::game_state::snapshot::{Phase, PlayerSnapshot};
+
+        // 111m 222m 333p 444s 9p -> lone tanki wait on 9p (2x yakuman = 64000 non-dealer).
+        let tehai: Vec<String> = [
+            "1m", "1m", "1m", "2m", "2m", "2m", "3p", "3p", "3p", "4s", "4s", "4s", "9p",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let make_p = |seat: u8, t: Vec<String>| PlayerSnapshot {
+            seat,
+            tehai: t,
+            melds: Vec::new(),
+            river: Vec::new(),
+            score: 25_000,
+            riichi_declared: false,
+            riichi_stage: false,
+            double_riichi: false,
+            riichi_declaration_index: None,
+            drawn_tile: None,
+        };
+        let snap = GameStateSnapshot {
+            bakaze: "E".into(),
+            kyoku: 1,
+            honba: 0,
+            kyotaku: 0,
+            oya: 0,
+            current_player: 0,
+            turn_count: 6,
+            phase: Phase::WaitAct,
+            is_done: false,
+            num_players: 4,
+            players: vec![
+                make_p(0, vec!["?".into(); 13]),
+                make_p(1, tehai.clone()),
+                make_p(2, vec!["?".into(); 13]),
+                make_p(3, vec!["?".into(); 13]),
+            ],
+            dora_markers: vec!["F".into()],
+            our_seat: Some(1),
+        };
+
+        let waits = evaluate_tenpai_waits_majsoul_4p(&snap, 1, &tehai, false, false);
+        assert_eq!(waits.len(), 1, "got {waits:?}");
+        assert_eq!(waits[0].tile, "9p");
+        assert_eq!(waits[0].ron_points, Some(64_000));
+        assert_eq!(waits[0].tsumo_points, Some(64_000));
+
+        // Verify live `evaluate_hora_4p` also scores both ron and tsumo as 2x yakuman.
+        let mut s_ron = chiitoitsu_state(0, 1);
+        s_ron.players[0].hand = vec![0, 1, 2, 4, 5, 6, 44, 45, 46, 84, 85, 86, 68]; // + 9p (68)
+        s_ron.last_discard = Some((1, 69)); // 2nd copy of 9p
+        let ron_info = evaluate_hora_4p(&s_ron, 0, false).expect("suuankou tanki ron");
+        assert_eq!((ron_info.points, ron_info.han, ron_info.yakuman), (64_000, 26, true));
+
+        let mut s_tsumo = chiitoitsu_state(0, 1);
+        s_tsumo.players[0].hand = vec![0, 1, 2, 4, 5, 6, 44, 45, 46, 84, 85, 86, 68, 69];
+        s_tsumo.drawn_tile = Some(69);
+        // Before actor 0 has discarded, uninterrupted first draw stacks Chiihou (1x) + Suuankou Tanki (2x) = 3x.
+        let chiihou_info = evaluate_hora_4p(&s_tsumo, 0, true).expect("chiihou + suuankou tanki");
+        assert_eq!(
+            (chiihou_info.points, chiihou_info.han, chiihou_info.yakuman),
+            (96_000, 39, true)
+        );
+        // Mid-round (actor 0 has already discarded): pure Suuankou Tanki = 2x (64000).
+        s_tsumo.players[0].discards.push(108);
+        let tsumo_info = evaluate_hora_4p(&s_tsumo, 0, true).expect("suuankou tanki tsumo");
+        assert_eq!(
+            (tsumo_info.points, tsumo_info.han, tsumo_info.yakuman),
+            (64_000, 26, true)
+        );
+    }
+
+    #[test]
+    fn daisangen_sequence_wait_does_not_false_trigger_suuankou_tanki() {
+        use crate::game_state::snapshot::{Phase, PlayerSnapshot};
+
+        // PPP FFF CCC 222m 3m -> waits on 1m (1x Daisangen), 3m (1x Daisangen + 2x Suuankou Tanki = 3x),
+        // and 4m (1x Daisangen: 222m + 3m + 4m = 234m + 22m, NOT Suuankou).
+        let tehai: Vec<String> = [
+            "P", "P", "P", "F", "F", "F", "C", "C", "C", "2m", "2m", "2m", "3m",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let make_p = |seat: u8, t: Vec<String>| PlayerSnapshot {
+            seat,
+            tehai: t,
+            melds: Vec::new(),
+            river: Vec::new(),
+            score: 25_000,
+            riichi_declared: false,
+            riichi_stage: false,
+            double_riichi: false,
+            riichi_declaration_index: None,
+            drawn_tile: None,
+        };
+        let snap = GameStateSnapshot {
+            bakaze: "E".into(),
+            kyoku: 1,
+            honba: 0,
+            kyotaku: 0,
+            oya: 0,
+            current_player: 0,
+            turn_count: 6,
+            phase: Phase::WaitAct,
+            is_done: false,
+            num_players: 4,
+            players: vec![
+                make_p(0, vec!["?".into(); 13]),
+                make_p(1, tehai.clone()),
+                make_p(2, vec!["?".into(); 13]),
+                make_p(3, vec!["?".into(); 13]),
+            ],
+            dora_markers: vec!["9s".into()],
+            our_seat: Some(1),
+        };
+
+        let waits = evaluate_tenpai_waits_majsoul_4p(&snap, 1, &tehai, false, false);
+        let w1 = waits.iter().find(|w| w.tile == "1m").expect("1m wait");
+        let w3 = waits.iter().find(|w| w.tile == "3m").expect("3m wait");
+        let w4 = waits.iter().find(|w| w.tile == "4m").expect("4m wait");
+        assert_eq!((w1.ron_points, w1.tsumo_points), (Some(32_000), Some(32_000)));
+        assert_eq!((w3.ron_points, w3.tsumo_points), (Some(96_000), Some(96_000)));
+        assert_eq!((w4.ron_points, w4.tsumo_points), (Some(32_000), Some(32_000)));
     }
 }

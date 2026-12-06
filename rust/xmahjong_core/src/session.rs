@@ -796,37 +796,66 @@ impl HelperSession {
 
 fn annotate_call_options(wire_ops: &[WireOp], cands: &mut [BotCandidateUi]) {
     for cand in cands.iter_mut() {
-        if !matches!(cand.action.as_str(), "chi" | "pon" | "ankan" | "kakan") {
-            continue;
+        match cand.action.as_str() {
+            "chi" | "pon" => {
+                let Some(wire_op) = wire_ops.iter().find(|w| w.op_name == cand.action) else {
+                    continue;
+                };
+                let count = wire_op.combinations.len();
+                cand.call_option_count = count;
+                if count <= 1 {
+                    cand.call_option_idx = if count == 1 { Some(0) } else { None };
+                    continue;
+                }
+                let mut want: Vec<String> = cand.consumed.clone();
+                want.sort();
+                let exact = wire_op.combinations.iter().position(|comb| {
+                    let mut c = comb.clone();
+                    c.sort();
+                    c == want
+                });
+                let idx = exact.or_else(|| {
+                    let mut want_deaka: Vec<String> =
+                        want.iter().map(|t| strip_aka(t).to_string()).collect();
+                    want_deaka.sort();
+                    wire_op.combinations.iter().position(|comb| {
+                        let mut c: Vec<String> =
+                            comb.iter().map(|t| strip_aka(t).to_string()).collect();
+                        c.sort();
+                        c == want_deaka
+                    })
+                });
+                cand.call_option_idx = idx.or(Some(0));
+            }
+            "ankan" | "kakan" => {
+                // Mahjong Soul merges self-turn ankan (type 4) and kakan (type 6) into one
+                // "杠" button whose secondary popup lists all kan combinations in wire order.
+                let merged: Vec<&Vec<String>> = wire_ops
+                    .iter()
+                    .filter(|w| matches!(w.op_name.as_str(), "ankan" | "kakan"))
+                    .flat_map(|w| w.combinations.iter())
+                    .collect();
+                let count = merged.len();
+                cand.call_option_count = count;
+                if count <= 1 {
+                    cand.call_option_idx = if count == 1 { Some(0) } else { None };
+                    continue;
+                }
+                let target_base = cand
+                    .tile
+                    .as_deref()
+                    .or_else(|| cand.consumed.first().map(String::as_str))
+                    .map(strip_aka);
+                let idx = target_base.and_then(|want_base| {
+                    merged.iter().position(|comb| {
+                        comb.first()
+                            .is_some_and(|first| strip_aka(first) == want_base)
+                    })
+                });
+                cand.call_option_idx = idx.or(Some(0));
+            }
+            _ => {}
         }
-        let Some(wire_op) = wire_ops.iter().find(|w| w.op_name == cand.action) else {
-            continue;
-        };
-        let count = wire_op.combinations.len();
-        if count <= 1 {
-            cand.call_option_count = count;
-            cand.call_option_idx = if count == 1 { Some(0) } else { None };
-            continue;
-        }
-        cand.call_option_count = count;
-        let mut want: Vec<String> = cand.consumed.clone();
-        want.sort();
-        let exact = wire_op.combinations.iter().position(|comb| {
-            let mut c = comb.clone();
-            c.sort();
-            c == want
-        });
-        let idx = exact.or_else(|| {
-            let mut want_deaka: Vec<String> =
-                want.iter().map(|t| strip_aka(t).to_string()).collect();
-            want_deaka.sort();
-            wire_op.combinations.iter().position(|comb| {
-                let mut c: Vec<String> = comb.iter().map(|t| strip_aka(t).to_string()).collect();
-                c.sort();
-                c == want_deaka
-            })
-        });
-        cand.call_option_idx = idx.or(Some(0));
     }
 }
 
@@ -1124,5 +1153,31 @@ mod power_and_scoring_tests {
         assert_eq!(hud.hand_tiles.len(), 14);
         assert_eq!(hud.hand_tiles[1], "3m");
         assert_eq!(hud.hand_tiles[13], "W");
+    }
+
+    #[test]
+    fn annotate_call_options_merges_ankan_and_kakan_popup_slots() {
+        let wire_ops = vec![
+            WireOp {
+                op_name: "ankan".into(),
+                combinations: vec![vec!["2m".into(); 4]],
+            },
+            WireOp {
+                op_name: "kakan".into(),
+                combinations: vec![vec!["5mr".into(), "5m".into(), "5m".into(), "5m".into()]],
+            },
+        ];
+        let mut cands = vec![BotCandidateUi {
+            action: "kakan".into(),
+            tile: Some("5m".into()),
+            consumed: vec!["5m".into()],
+            prob_pct: 92.0,
+            tsumogiri: false,
+            call_option_idx: None,
+            call_option_count: 0,
+        }];
+        annotate_call_options(&wire_ops, &mut cands);
+        assert_eq!(cands[0].call_option_count, 2);
+        assert_eq!(cands[0].call_option_idx, Some(1));
     }
 }
