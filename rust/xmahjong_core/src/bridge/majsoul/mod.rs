@@ -973,12 +973,16 @@ impl MajsoulBridge {
             }
             other => bail!("unknown ActionAnGangAddGang.type: {other}"),
         }
-        // Both kan types reveal a tile that another seat may rob:
+        // Both kan types expose a tile another seat may rob:
         //   - kakan → 搶槓 (chankan).
         //   - ankan → 国士無双搶暗槓 (only kokushi can rob; the server
         //     would only emit `ActionHule` in that valid case anyway, so
         //     unconditional tracking is safe).
-        // If a ron follows, `build_hule` uses this seat as the `target`.
+        // A ron on an earlier discard can never arrive *after* a kan: the
+        // discard's ron window closes when the kan is declared, so any
+        // `discard → kan → hule` sequence is a robbing-the-kan win whose
+        // target is the kan actor. Updating unconditionally is therefore
+        // correct — no overwrite hazard exists.
         self.last_revealed_tile_actor = Some(actor);
         Ok(events)
     }
@@ -1480,12 +1484,33 @@ fn ankan_consumed(pai: &str) -> [String; 4] {
 /// Same shape as `ankan_consumed`, but for the 3 tiles already in the
 /// existing pon. The kan'd tile (`pai`) is the new addition and reported
 /// separately on the `kakan` event.
+/// Build the 3 `consumed` tiles for a kakan (加杠).
+///
+/// `pai` is the **new** tile being added on top of the existing pon.
+/// `consumed` is the pon's original 3 tiles, which we must reconstruct
+/// from tile identity alone (the server doesn't re-send them).
+///
+/// Red-five handling: the pon's tiles are whatever the player held when
+/// they called pon.  We only know the tile identity from `pai`; we cannot
+/// know whether the pon contained a red five.  The safest assumption that
+/// avoids a spurious phantom dora is to **mirror** the new tile:
+///   - If the new tile is a red five, the pon likely used the remaining
+///     three non-red copies → consumed = [5m, 5m, 5m].
+///   - If the new tile is a plain five, the pon may contain a red copy
+///     → consumed = [5mr, 5m, 5m] (one red, two plain).
+///
+/// This matches the existing `ankan_consumed` convention and avoids
+/// over-reporting dora when the new tile itself is already red.
 fn kakan_consumed(pai: &str) -> [String; 3] {
     let normal = pai.trim_end_matches('r').to_string();
-    let mut out = std::array::from_fn(|_| normal.clone());
+    let mut out: [String; 3] = std::array::from_fn(|_| normal.clone());
+    // Only inject a red copy into consumed when the new tile is NOT red;
+    // if the new tile is already the red five, the pon held no reds.
     if pai_has_red_form(&normal) && !pai.ends_with('r') {
         out[0] = format!("{normal}r");
     }
+    // When the new tile IS the red five, all three consumed tiles stay as
+    // the plain form — no change needed; `out` is already all `normal`.
     out
 }
 

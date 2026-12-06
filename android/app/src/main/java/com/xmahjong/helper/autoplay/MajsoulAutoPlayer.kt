@@ -138,12 +138,17 @@ class MajsoulAutoPlayer(
             }
             "reach" -> {
                 val pt = if (cand.tile != null) resolveDiscardCoord(hud, cand) else null
-                if (attempt == 1 && pt != null) {
-                    // Safe retry #1: if Reach button already succeeded and only the discard tap
-                    // was swallowed, re-tap the tile ONLY (never re-click Reach/Cancel-Riichi).
+                if (attempt >= 1 && pt != null) {
+                    // Retry #1 and beyond: the Reach button already succeeded (or the first
+                    // attempt was swallowed before the button press registered — either way
+                    // clicking Reach again risks triggering Cancel-Riichi). Re-tap the discard
+                    // tile only. If Reach actually did NOT succeed the tile tap is a no-op
+                    // because the tile-select mode isn't active yet, and the next retry will
+                    // try again.
                     doubleTapTile(wv, hud.decisionSeq, pt)
                 } else {
-                    // Attempt 0 (or final fallback attempt 2): click Riichi button then discard tile
+                    // Attempt 0: click Riichi button then, after the UI opens tile-select
+                    // mode (~550 ms), double-tap the chosen discard tile.
                     clickActionButton(wv, hud.availableOps, "reach")
                     if (pt != null) {
                         handler.postDelayed({
@@ -255,8 +260,16 @@ class MajsoulAutoPlayer(
             if (!contains("pass")) add("pass")
         }
         val sorted = ops.distinct().sortedBy { opPriority(it) }
-        val slotIdx = sorted.indexOf(targetOp).coerceIn(0, ACTIONS.lastIndex)
-        val pt = ACTIONS[slotIdx]
+        val rawIdx = sorted.indexOf(targetOp)
+        // indexOf returns -1 when targetOp is somehow absent after the buildList above
+        // (should never happen, but guard anyway). A negative or out-of-range index must
+        // not silently resolve to slot 0 (the Pass/跳过 coordinate), which would skip the
+        // intended action entirely. Log and bail out instead.
+        if (rawIdx < 0 || rawIdx > ACTIONS.lastIndex) {
+            Log.w(TAG, "clickActionButton: $targetOp resolves to slot $rawIdx (sorted=$sorted); skipping tap")
+            return
+        }
+        val pt = ACTIONS[rawIdx]
         tapNormalized(wv, pt.first, pt.second)
     }
 

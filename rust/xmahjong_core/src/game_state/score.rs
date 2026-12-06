@@ -317,7 +317,10 @@ fn majsoul_yakuman_multiplier(
         if ankan_count + closed_trips_13 == 4
             && closed_ones_13 == 1
             && closed_other_13 == 0
-            && closed_13[win_34 as usize] == 1
+            // Tanki: the win tile is the lone single in the 13-tile hand.
+            // On tsumo it sits at count 1; on ron it is not in the hand
+            // yet (count 0) — both are the tanki shape.
+            && matches!(closed_13[win_34 as usize], 0 | 1)
         {
             ym += 2;
         } else if is_tsumo {
