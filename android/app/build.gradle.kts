@@ -13,11 +13,16 @@ android {
         applicationId = "com.xmahjong.helper"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.1.5"
+        versionCode = 14
+        versionName = "1.1.6"
+    }
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
         }
     }
 
@@ -34,7 +39,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -59,13 +65,15 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // The Rust core is built only for ARM. Exclude x86 libraries from the universal APK.
+            excludes += setOf("**/x86/**", "**/x86_64/**")
+            // APK downloads are smaller when Android extracts the compressed libraries at install.
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
-    }
-
-    androidResources {
-        noCompress += listOf("onnx")
     }
 }
 

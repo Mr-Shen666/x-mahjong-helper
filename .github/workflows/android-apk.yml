@@ -110,15 +110,18 @@ jobs:
           INPUT_NOTES: ${{ inputs.release_notes }}
         run: |
           TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
-          APK_SRC=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
-          APK_OUT="X-Mahjong-Helper-${TAG}.apk"
-          cp "$APK_SRC" "$APK_OUT"
+          APK_DIR=android/app/build/outputs/apk/release
+          APK_BASE="X-Mahjong-Helper-${TAG}"
+          cp "$APK_DIR/app-universal-release.apk" "$APK_BASE.apk"
+          cp "$APK_DIR/app-arm64-v8a-release.apk" "$APK_BASE-arm64-v8a.apk"
+          cp "$APK_DIR/app-armeabi-v7a-release.apk" "$APK_BASE-armeabi-v7a.apk"
+          APK_FILES=("$APK_BASE.apk" "$APK_BASE-arm64-v8a.apk" "$APK_BASE-armeabi-v7a.apk")
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_OUT" --clobber
+            gh release upload "$TAG" "${APK_FILES[@]}" --clobber
           else
             if [ -n "$INPUT_NOTES" ]; then
-              gh release create "$TAG" "$APK_OUT" --title "X麻将助手 ${TAG}" --notes "$INPUT_NOTES"
+              gh release create "$TAG" "${APK_FILES[@]}" --target "$GITHUB_SHA" --title "X麻将助手 ${TAG}" --notes "$INPUT_NOTES"
             else
-              gh release create "$TAG" "$APK_OUT" --title "X麻将助手 ${TAG}" --generate-notes
+              gh release create "$TAG" "${APK_FILES[@]}" --target "$GITHUB_SHA" --title "X麻将助手 ${TAG}" --generate-notes
             fi
           fi
