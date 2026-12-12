@@ -1,0 +1,155 @@
+name: Build X麻将助手 Android ARM64 APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      APK_PATH: android/app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install protobuf compiler (for liqi.proto)
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Prepare Epsilon-Prism v760 inference assets
+        run: |
+          python -m pip install --no-cache-dir "numpy==1.26.4" onnx==1.17.0
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+          PRISM_REFERENCE_JAR="$RUNNER_TEMP/prism-reference.jar" python scripts/prepare_prism_android.py
+
+      - name: Replay v760 decisions with the Android encoder and exported model
+        run: |
+          ort="$RUNNER_TEMP/onnxruntime.jar"
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime/1.20.0/onnxruntime-1.20.0.jar -o "$ort"
+          echo "c46608681692b3693914defb42fa3119ad7cb6146870581ece247e0ed5793fe8  $ort" | sha256sum -c -
+          bash scripts/check_replay.sh "$ort" "$RUNNER_TEMP/prism-reference.jar"
+
+      - name: Setup Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Check WebSocket, assets, Android policies and Rust workspace
+        run: bash scripts/check.sh
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018"
+
+      - name: Build ARM64 Rust JNI library
+        working-directory: rust
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          cargo ndk \
+            -t arm64-v8a \
+            -o ../android/app/src/main/jniLibs \
+            build --locked --release -p xmahjong_core
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Build Android Release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Verify ARM64 APK
+        run: |
+          python scripts/verify_apk.py "$APK_PATH"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-unsigned
+          path: |
+            ${{ env.APK_PATH }}
+            android/app/src/main/assets/epsilon_prism_v760.onnx
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build-apk
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.AUTO_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: arm64-unsigned
+          path: dist
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "build-tools;35.0.0"
+      - name: Validate release version and sign APK
+        env:
+          SIGNING_P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ vars.SIGNING_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          apk=dist/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
+          cp dist/src/main/assets/epsilon_prism_v760.onnx android/app/src/main/assets/
+          version=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p")
+          test "v$version" = "$GITHUB_REF_NAME"
+          umask 077
+          export SIGNING_STORE_FILE="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$SIGNING_STORE_FILE"' EXIT
+          printf '%s' "${SIGNING_P12_BASE64:?Missing signing key}" | base64 --decode > "$SIGNING_STORE_FILE"
+          unset SIGNING_P12_BASE64
+          bash scripts/sign_release.sh "$apk" "X-Mahjong-Helper-$GITHUB_REF_NAME-arm64-v8a.apk"
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="X-Mahjong-Helper-$GITHUB_REF_NAME-arm64-v8a.apk"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "X 麻将助手 $GITHUB_REF_NAME" \
+            --notes-file CHANGELOG.md "$file" "$file.sha256"

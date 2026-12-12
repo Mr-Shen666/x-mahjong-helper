@@ -1,0 +1,29 @@
+# Rust
+rust/target/
+**/*.rs.bk
+
+# Android / Gradle
+.idea/
+android/.gradle/
+android/.kotlin/
+android/.idea/
+android/local.properties
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/*.onnx
+android/app/libs/epsilon-prism-v760-inputs.jar
+android/app/src/main/assets/licenses/
+*.pth
+*.iml
+.DS_Store
+__pycache__/
+*.pyc
+
+# Release signing material
+*.p12
+*.keystore
+*.jks
+*.pfx
+*.pem
+*.key
